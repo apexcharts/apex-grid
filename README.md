@@ -153,7 +153,7 @@ npm run e2e        # run Playwright end-to-end tests
 
 - **Free** for individuals, and organizations with **under $2M USD in annual revenue, operating budget, funding, or equivalent financial resources**, including commercial use. No registration required.
 - **Commercial license required** once you, your parent company, affiliates, or any entity under common control reach $2M USD or more on any of those measures.
-- **OEM license required** to embed the grid in a product or platform used by other people, whatever your size.
+- **OEM license required** to ship the grid inside a product you distribute to customers, or a hosted product whose purpose is letting users build their own grids or dashboards, whatever your size. Using the sorting, filtering and other grid features your developers enabled does not require one.
 
 `apex-grid-enterprise` is commercial software with **no free tier**: the $2M threshold does not apply to it, and it needs a **Premium** license or higher whatever your size. Without a key it renders a trial watermark, for evaluation only.
 

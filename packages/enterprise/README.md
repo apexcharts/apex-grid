@@ -1,6 +1,6 @@
 # apex-grid-enterprise
 
-Pro-licensed enterprise features for [`apex-grid`](https://www.npmjs.com/package/apex-grid).
+Commercial enterprise features, included in the Premium plan and above, for [`apex-grid`](https://www.npmjs.com/package/apex-grid).
 
 `apex-grid-enterprise` extends the community grid and registers as
 `<apex-grid-enterprise>`, layering enterprise-only features on top of everything

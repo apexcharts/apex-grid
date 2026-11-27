@@ -543,7 +543,7 @@ export interface ApexGridEnterprise<T extends object> {
 }
 
 /**
- * Pro-licensed grid. Extends the community {@link ApexGrid} and registers as
+ * Commercial grid (Premium plan and above). Extends the community {@link ApexGrid} and registers as
  * `<apex-grid-enterprise>`, reusing the full grid template/DOM and layering in
  * enterprise-only feature modules through `createStateController()`.
  *

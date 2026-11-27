@@ -1,7 +1,7 @@
 {
   "name": "apex-grid-enterprise",
   "version": "0.11.0",
-  "description": "Enterprise (pro-licensed) features for apex-grid.",
+  "description": "Enterprise features for apex-grid, included in the ApexCharts Premium plan and above.",
   "keywords": [
     "lit",
     "web-component",
