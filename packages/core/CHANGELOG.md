@@ -4,7 +4,7 @@ All notable changes to the `apex-grid` (community) package are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased] (5.3.0)
+## [5.3.0] - 2026-12-04
 
 Header text tokens for a dark header on a light body, progress columns with
 their own label and tiers, and a programmatic sort that replaces the current
