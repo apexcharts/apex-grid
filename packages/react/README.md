@@ -94,7 +94,9 @@ export function SortableUsers({ users }: { users: User[] }) {
   const ref = useRef<ApexGridElement<User>>(null);
   return (
     <>
-      <button onClick={() => ref.current?.sort({ key: 'name', direction: 'ascending' })}>
+      <button
+        onClick={() => ref.current?.sort({ key: 'name', direction: 'ascending' }, { replace: true })}
+      >
         Sort by name
       </button>
       <UserGrid
@@ -107,6 +109,10 @@ export function SortableUsers({ users }: { users: User[] }) {
   );
 }
 ```
+
+`sort()` adds to the current sort, so after a header click on another column
+a plain `sort({ key: 'name', ... })` only orders the ties. `{ replace: true }`
+(apex-grid 5.3.0 and later) sorts by name alone, as one row animation.
 
 Column, event, and configuration types all come from `apex-grid` directly:
 

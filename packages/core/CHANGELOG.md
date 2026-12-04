@@ -4,6 +4,70 @@ All notable changes to the `apex-grid` (community) package are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased] (5.3.0)
+
+Header text tokens for a dark header on a light body, progress columns with
+their own label and tiers, and a programmatic sort that replaces the current
+one. Nothing changes until you use them, apart from two screen-reader
+fixes: a starting state is no longer announced, and a two-state sort button
+says what it does.
+
+### Added
+- Header text tokens: `--ag-header-text` (column header labels and their
+  sort, filter and menu icons, the column menu and the column filter panel;
+  default `--ag-text-body`), `--ag-header-text-muted` (column group labels,
+  the expand-all toggle and the row-number corner; default `--ag-text-muted`,
+  the corner `--ag-text-subtle`) and `--ag-header-text-active` (the sorted
+  label, its sort arrow and multi-sort index, an active filter icon, the
+  header's keyboard focus rings and the filter panel's selected condition
+  and chips; unset, they keep `--ag-brand-strong` and `--ag-brand`). Dark
+  grids read `--ag-dark-header-text`, `--ag-dark-header-text-muted` and
+  `--ag-dark-header-text-active`. Set them with `--ag-surface-elevated` for a
+  dark header band on a light body; before, `--ag-text-body` coloured the
+  header labels and the body text together. Like the derived washes they
+  have no root default, so a body text colour set on an ancestor still
+  reaches the header. The `--header-text-color` hook still works and wins.
+- A `progress` option on `type: 'progress'` columns
+  (`ColumnProgressConfiguration`): `label(value, row, percent)` sets the text
+  beside the bar (an empty string keeps the rounded percent), and `tiers`
+  takes `true` (the default tiers), `{ good, watch }` thresholds in percent,
+  a function returning a `ProgressTier` (`'good'`, `'watch'`, `'risk'`) or
+  `null`, or `false` for one untiered fill. `label` is not called for a
+  `null` or `''` value, which keeps its empty bar and `0` label as before.
+  `ColumnProgressConfiguration` and `ProgressTier` are exported as types.
+- Progress fill tokens `--ag-progress-good`, `--ag-progress-watch` and
+  `--ag-progress-risk` (each a colour or a gradient, defaulting to the
+  gradients the bars have always had) and `--ag-progress-fill` (the untiered
+  fill, default `--ag-brand`, no root default).
+- Progress label tokens `--ag-progress-label-fs` (the label's size, default
+  `11px`) and `--ag-progress-label-min-w` (its least width, default `18px`).
+  A label wider than its least width shortens its track, so bars in one
+  column were not drawn to one length; set the least width to the widest
+  label (in `ch`, with tabular figures) and every track matches.
+- `grid.sort(expressions, { replace: true })` replaces the current sort
+  instead of adding to it, as one change and one row animation; before, the
+  way to get there was `clearSort()` then `sort()`, two animations. Each
+  column starts from its `sort` configuration, not an earlier sort of it, and
+  an empty array clears the sort. An expression naming an unknown column or
+  carrying an unknown direction is dropped with a console warning, as in an
+  assigned sort, and if every one is dropped the current sort stays. Without
+  the option `sort()` adds, as before. The options type `SortOptions` is
+  exported.
+
+### Changed
+- The progress bar fills are read from the tokens above instead of literal
+  gradients in the cell stylesheet. The default values are the same, so bars
+  render as before.
+- A row expanded or pinned before the grid first renders (its starting
+  state, set in the same task that creates it) is no longer announced in the
+  live region. Expanding or pinning after that is announced as before.
+
+### Fixed
+- With `sortConfiguration.triState: false`, a header sorted descending now
+  reads "Sorted descending. Activate to sort ascending." (new locale key
+  `header.sortedDescendingToggle`, with a Spanish string). It said "Activate
+  to clear sort", but activating it sorts ascending.
+
 ## [5.2.0] - 2026-11-19
 
 Rows glide when a sort comes from code, not only from a header click.

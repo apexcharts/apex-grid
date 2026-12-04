@@ -157,7 +157,9 @@ export class RowPinController<T extends object> implements ReactiveController {
   #commit(row: T, position: RowPinPosition | null, message: string): void {
     this.version++;
     this.host.requestUpdate();
-    this.host.announce(message);
+    // A pin set before the grid first renders is its starting state, not a
+    // change anyone made, so it is not announced (as with row expansion).
+    if (this.host.hasUpdated) this.host.announce(message);
     this.host.emitEvent('rowPinned', { detail: { row, position } });
   }
 }

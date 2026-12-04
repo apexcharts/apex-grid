@@ -150,6 +150,24 @@ describe('Accessibility (WCAG 2.2 AA semantics)', () => {
       expect(button!.tagName).to.equal('BUTTON');
       expect(button!.getAttribute('aria-label')).to.match(/sort/i);
     });
+
+    it('the sort button names what activating it does, with and without the third state', async () => {
+      const name = () => fx.sortButtonFor('name')!.getAttribute('aria-label');
+      await fx.sort({ key: 'name', direction: 'descending' });
+      await fx.waitForUpdate();
+      expect(name()).to.equal('Sorted descending. Activate to clear sort.');
+
+      fx.grid.sortConfiguration = { multiple: false, triState: false };
+      await fx.waitForUpdate();
+      expect(name()).to.equal('Sorted descending. Activate to sort ascending.');
+      // And it does: a header click turns the descending sort ascending.
+      fx.sortButtonFor('name')!.click();
+      await fx.waitForUpdate();
+      expect(fx.grid.sortExpressions.map((e) => [e.key, e.direction])).to.eql([
+        ['name', 'ascending'],
+      ]);
+      expect(name()).to.equal('Sorted ascending. Activate to sort descending.');
+    });
   });
 
   describe('filter dropdown semantics', () => {
@@ -214,6 +232,41 @@ describe('Accessibility (WCAG 2.2 AA semantics)', () => {
       await aTimeout(20);
       await elementUpdated(fx.grid);
       expect(fx.liveRegion()!.textContent ?? '').to.match(/filter cleared on id/i);
+    });
+
+    it('a row expanded or pinned before the first render is not announced; later ones are', async () => {
+      const grid = document.createElement('apex-grid') as ApexGrid<TestData>;
+      const records = JSON.parse(JSON.stringify(data)) as TestData[];
+      grid.columns = [
+        { key: 'id', type: 'number' },
+        { key: 'name' },
+      ] as ColumnConfiguration<TestData>[];
+      grid.data = records;
+      grid.rowPinning = { enabled: true };
+      grid.expansion = {
+        enabled: true,
+        detailTemplate: ({ data }: { data: TestData }) => html`<span>${data.id}</span>`,
+      };
+      document.body.append(grid);
+      try {
+        // The starting state, set in the same task as the grid is created.
+        expect(grid.hasUpdated).to.be.false;
+        grid.pinRow(records[0], 'top');
+        await grid.expandRow(records[0]);
+        await grid.updateComplete;
+        const region = () =>
+          (grid.renderRoot.querySelector('[part="live-region"]')?.textContent ?? '').trim();
+        expect(grid.isRowExpanded(records[0])).to.be.true;
+        expect(grid.pinnedRows.top).to.eql([records[0]]);
+        expect(region()).to.equal('');
+
+        await grid.expandRow(records[1]);
+        await aTimeout(0);
+        await grid.updateComplete;
+        expect(region()).to.match(/row expanded/i);
+      } finally {
+        grid.remove();
+      }
     });
 
     it('localizes announcements through localeText overrides', async () => {

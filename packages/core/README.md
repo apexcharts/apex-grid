@@ -130,12 +130,13 @@ See [`src/styles/_token-values.scss`](src/styles/_token-values.scss) for the ful
 import 'apex-grid/tokens.css';
 ```
 
-The grid renders the same without the sheet; it carries the defaults as fallbacks. Four groups have no root default, so page CSS reading them needs its own fallback:
+The grid renders the same without the sheet; it carries the defaults as fallbacks. These tokens have no root default, so page CSS reading them needs its own fallback:
 
 - `--ag-brand` and `--ag-brand-strong`, so a family `--apx-accent` (or, with the Ignite UI add-on, an Ignite UI palette) set on any ancestor still reaches the grid (see below).
 - `--ag-font`, for the same reason (`--apx-font-family`, an Ignite UI font).
 - `--ag-overlay` and `--ag-overlay-text` (and `--ag-dark-overlay`, `--ag-dark-overlay-text`): unset, the enterprise popups keep their own colours (see below).
 - The derived washes `--ag-brand-soft`, `--ag-brand-softer`, `--ag-brand-line`, `--ag-row-hover` and `--ag-surface-alt`. The grid mixes them from the brand and surface in effect, so they follow a brand set on an ancestor. Set them only to override the mix.
+- The header text tokens and the untiered progress fill (both below), which default to other tokens on the grid itself: `--ag-header-text`, `--ag-header-text-muted`, `--ag-header-text-active` (and their `--ag-dark-*` twins) and `--ag-progress-fill`.
 
 The root defaults of the text, line and surface tokens are written as their family chain (`--ag-text: var(--apx-fore, #111827)`), so they follow a family token set on `:root` (see below).
 
@@ -150,6 +151,27 @@ The root defaults of the text, line and surface tokens are written as their fami
 ```
 
 `theme="tinted"` mixes a little brand into the surface, gridline and muted-text values in effect, including any you set. Its row separators are the brand alone, so a tinted grid ignores `--ag-border` and `--ag-dark-border`.
+
+**Header text.** The header rows paint `--ag-surface-elevated`, and their text has its own tokens, so a dark header band can sit on a light body:
+
+```css
+apex-grid {
+  --ag-surface-elevated: #1f3d2b;        /* header background */
+  --ag-header-text: #f4f1e8;             /* column labels, sort / filter / menu icons */
+  --ag-header-text-muted: #c9d3c4;       /* column group labels, expand-all toggle */
+  --ag-header-text-active: #f2c46d;      /* sorted label and arrow, active filter icon, focus rings */
+}
+```
+
+| Token | Default | Paints |
+|---|---|---|
+| `--ag-header-text` | `--ag-text-body` | Column header labels and their sort, filter and menu icons, the column menu and the column filter panel |
+| `--ag-header-text-muted` | `--ag-text-muted` | Column group labels, the expand-all toggle and the row-number corner (`#`, which keeps `--ag-text-subtle` until you set this) |
+| `--ag-header-text-active` | unset: `--ag-brand-strong` for the label, `--ag-brand` for the icons and rings | The sorted column's label, sort arrow and multi-sort index, an active filter icon, the header's keyboard focus rings, and the filter panel's selected condition and expression chips |
+
+Each defaults to the token it replaces, so nothing changes until you set one, and a body text colour set on an ancestor still reaches the header. Dark grids read `--ag-dark-header-text`, `--ag-dark-header-text-muted` and `--ag-dark-header-text-active`. The toolbar and paginator share the header background but keep their own text colours, and so do the enterprise chart panel's chips and hover rows that borrow it. On a dark band, set `--ag-header-text-active` to a light colour too: it also paints the header's focus rings, which otherwise stay on the brand and lose their contrast against the band. The older `--header-text-color` hook still works and wins over the tokens.
+
+**Progress bars.** A `type: 'progress'` bar takes its fill from `--ag-progress-good`, `--ag-progress-watch` or `--ag-progress-risk` by tier, and `--ag-progress-fill` (default: the brand) when its tiers are off. Each holds a whole background, a colour or a gradient; the tier defaults are the green, amber and red gradients the bars have always had. The label beside the bar takes `--ag-progress-label-fs` and `--ag-progress-label-min-w`. See [Progress columns](#progress-columns).
 
 **Grid edge / shadow.** By default the grid shows a flat 1px hairline edge (no drop shadow). Control it with the `--ag-grid-shadow` hook, an opt-in override that is not one of the `_tokens.scss` defaults:
 
@@ -236,16 +258,20 @@ Each feature below is fully opt-in: you only pay for what you turn on. Snippets 
 
 ```ts
 const columns = [
-  { key: 'name', sort: true },                            // UI sort + tri-state
-  { key: 'age',  sort: { direction: 'desc' } },           // initial state
+  { key: 'name', sort: { caseSensitive: true } },         // UI sort, case-sensitive
+  { key: 'age',  sort: true },                            // UI sort
 ];
 
 grid.sortConfiguration = { multiple: true, triState: true };
-grid.sort({ key: 'age', direction: 'asc' });
+grid.sortExpressions = [{ key: 'age', direction: 'descending' }]; // initial state
+grid.sort({ key: 'age', direction: 'ascending' });         // adds to the current sort
+grid.sort({ key: 'name', direction: 'descending' }, { replace: true }); // sorts by name alone
 grid.clearSort();                                          // or grid.clearSort('age')
 ```
 
 When `multiple` is enabled, a plain header click sorts by that column alone; hold Ctrl/Cmd and click to append additional columns as lower-priority sort keys. Events: `sorting` (cancellable), `sorted`.
+
+`grid.sort()` adds to the current sort: a column already sorted keeps its place in the order, and the new one sorts only within its ties. Pass `{ replace: true }` to sort by the given expressions alone, which is what a "sort by" control usually wants. It is one change and one row animation, where `clearSort()` followed by `sort()` is two. A replacing sort takes each column's `caseSensitive` and `comparer` from the expression or the column's `sort` configuration, not from an earlier sort of that column, and `grid.sort([], { replace: true })` clears the sort. Like an assigned sort it drops (with a console warning) an expression naming an unknown column or carrying an unknown direction, and when every expression is dropped the current sort stays as it was.
 
 Rows glide to their new order on a header click and on `grid.sort()` and `grid.clearSort()`; `grid.sortExpressions` reflects the new sort as soon as the call returns, and the programmatic calls fire no events. A sort assigned through `sortExpressions` or restored with `setState()` applies without the animation, and none plays under `prefers-reduced-motion`.
 
@@ -380,6 +406,36 @@ grid.columnGroups = [
 ```
 
 A spanning header row renders above the column headers. `columns` stays flat, so width / pinning / resize / reorder are unaffected; membership is by reference (`column.group` points at a `columnGroups` entry). A group's members must be contiguous within one pin region (non-contiguous groups warn and skip the spanning cell); ungrouped columns get a blank spacer. Member reordering is confined to its group.
+
+### Progress columns
+
+A `type: 'progress'` column draws each number as a bar filled to its share of `max` (default 100), with the rounded percent beside it, and colours the bar by tier: good from 80 percent, watch from 65, risk below. The `progress` option changes the label and the tiers:
+
+```ts
+const columns = [
+  { key: 'health', type: 'progress' },                                  // 0 to 100, tiered
+  { key: 'score',  type: 'progress', progress: { tiers: { good: 90, watch: 50 } } },
+  {
+    key: 'visits',
+    type: 'progress',
+    max: 12_200_000,                                                    // the busiest row fills the bar
+    progress: {
+      label: (value) => `${(value / 1e6).toFixed(1)}m`,                 // "12.2m", not "100"
+      tiers: false,                                                     // one fill, --ag-progress-fill
+    },
+  },
+  {
+    key: 'errorRate',
+    type: 'progress',
+    progress: { tiers: (value, row, percent) => (percent <= 5 ? 'good' : percent <= 20 ? 'watch' : 'risk') },
+  },
+];
+```
+
+- `label(value, row, percent)` returns the text beside the bar. `percent` is the value's share of `max`, from 0 to 100, clamped and not rounded. An empty string falls back to the percent. `value` is the field's raw value (a numeric string stays a string), and the formatter is not called for a `null` or `''` value, which draws an empty bar labelled `0` as before (`undefined` draws no bar). The bar itself is not announced, so the label is what a screen reader reads for the cell.
+- `tiers` is `true` (the default tiers), `{ good, watch }` (your own lower bounds in percent; one left out keeps its default), a function of the value, row and percent that returns `'good'`, `'watch'`, `'risk'` or `null`, or `false`. A bar with no tier (`false`, or `null` from the function) takes `--ag-progress-fill`, the brand colour unless set.
+- The fills are tokens: `--ag-progress-good`, `--ag-progress-watch`, `--ag-progress-risk` and `--ag-progress-fill`, each a colour or a gradient (see [Customize the look](#3-optional-customize-the-look)).
+- The label's size is `--ag-progress-label-fs` (default `11px`) and its least width `--ag-progress-label-min-w` (default `18px`). The track takes the rest of the cell, so a label wider than the least width shortens its bar. When bars in a column are compared, set the least width to the widest label (for example `5ch`, with tabular figures) so every track is the same length.
 
 ### Inline editing
 
@@ -905,7 +961,7 @@ See [`demo/state-persistence.html`](../../demo/state-persistence.html) for a sav
 ### Methods
 
 ```ts
-sort(expr): void
+sort(expr, { replace? }?): void              // adds to the sort; replace: true replaces it
 filter(expr): void
 clearSort(key?): void
 clearFilter(key?): void

@@ -348,6 +348,42 @@ for (const mode of MODES) {
       expect(count).toBe(1);
     });
 
+    test('TK9 header text and progress fill tokens on the outermost host reach the header and the cells', async ({
+      page,
+    }) => {
+      await open(page, mode);
+      await page.evaluate(() => {
+        const g = (window as any).grid;
+        g.columns = g.columns.map((c: any) =>
+          c.key === 'bonus'
+            ? { ...c, type: 'progress', max: 15000, progress: { tiers: false, label: (v: number) => `${v / 1000}k` } }
+            : c
+        );
+      });
+      await settle(page);
+      const title = page.locator('apex-grid-header').nth(0).locator('[part~="title"]');
+      const fill = cell(page, 0, 3).locator('[part~="progress-fill"]');
+      const label = cell(page, 0, 3).locator('[part~="progress-label"]');
+      // Defaults: the body text colour and the brand set on the outermost host.
+      expect(await title.evaluate((el) => getComputedStyle(el).color)).toBe('rgb(31, 41, 55)');
+      expect(await fill.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(BRAND);
+      await expect(label).toHaveText(/^\d+(\.\d+)?k$/);
+      await setVars(page, {
+        '--ag-surface-elevated': 'rgb(20, 60, 40)',
+        '--ag-header-text': 'rgb(250, 250, 240)',
+        '--ag-progress-fill': 'rgb(47, 93, 58)',
+      });
+      expect(await title.evaluate((el) => getComputedStyle(el).color)).toBe('rgb(250, 250, 240)');
+      expect(await fill.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(47, 93, 58)');
+      expect(await gridVar(page, '--_ag-header-text')).toBe('rgb(250, 250, 240)');
+      // The filter panel paints the header surface, so its text follows too.
+      await page.locator('apex-grid-header').nth(1).locator('[part~="filter-btn"]').click();
+      const panel = page.locator('[part="panel"]');
+      await expect(panel).toBeVisible();
+      expect(await panel.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(20, 60, 40)');
+      expect(await panel.evaluate((el) => getComputedStyle(el).color)).toBe('rgb(250, 250, 240)');
+    });
+
     // --- R1 context menu ----------------------------------------------------
     test('R1a context menu opens on right-click and is styled', async ({ page }) => {
       await open(page, mode);
@@ -569,6 +605,19 @@ for (const mode of MODES) {
       await page.locator('apex-grid-header').nth(0).locator('button[data-sort-active]').click();
       await settle(page);
       expect(await page.evaluate(() => (window as any).grid.sortExpressions.length)).toBe(1);
+    });
+
+    test('S1b grid.sort(expr, { replace: true }) swaps the sort in one call', async ({ page }) => {
+      await open(page, mode);
+      const keys = await page.evaluate(() => {
+        const g = (window as any).grid;
+        g.sort({ key: 'salary', direction: 'descending' });
+        g.sort({ key: 'bonus', direction: 'ascending' }, { replace: true });
+        return g.sortExpressions.map((s: any) => s.key);
+      });
+      expect(keys).toEqual(['bonus']);
+      await settle(page);
+      expect(await page.evaluate(() => (window as any).grid.dataView[0].name)).toBe('Sophia');
     });
 
     test('S2 header kebab opens the shared menu, sorts, closes on outside click', async ({ page }) => {

@@ -1012,3 +1012,240 @@ describe('Column types: export and formatting', () => {
     });
   });
 });
+
+// ── Progress columns: label, tiers and fill tokens (5.3.0) ─────────────────
+
+describe('Column types: progress options', () => {
+  let fx: ExportFixture;
+  beforeEach(async () => {
+    fx = new ExportFixture(exportRows());
+    await fx.setUp();
+  });
+  afterEach(() => fx.tearDown());
+
+  const fill = (row: number) =>
+    fx.cellRoot(row, 'pct').querySelector<HTMLElement>('[part~="progress-fill"]')!;
+  const label = (row: number) =>
+    fx.cellRoot(row, 'pct').querySelector('[part~="progress-label"]')!.textContent!.trim();
+  const background = (el: Element) => getComputedStyle(el).backgroundImage;
+  const backgroundColor = (el: Element) => getComputedStyle(el).backgroundColor;
+
+  /** The computed form of a background written as 5.2.0 wrote it. */
+  function computed(value: string): string {
+    const probe = document.createElement('div');
+    probe.style.background = value;
+    document.body.append(probe);
+    const out = getComputedStyle(probe).backgroundImage;
+    probe.remove();
+    return out;
+  }
+
+  it('default: the 5.2.0 tiers, label and gradients', async () => {
+    // Row 0 is 150 of 100 (100%), row 1 is 70 (watch).
+    expect(fill(0).getAttribute('part')).to.equal('progress-fill progress-fill--good');
+    expect(fill(1).getAttribute('part')).to.equal('progress-fill progress-fill--watch');
+    expect([label(0), label(1)]).to.eql(['100', '70']);
+    expect(background(fill(0))).to.equal(
+      computed('linear-gradient(90deg, #10b981 0%, #34d399 100%)')
+    );
+    expect(background(fill(1))).to.equal(
+      computed('linear-gradient(90deg, #f59e0b 0%, #fbbf24 100%)')
+    );
+    await fx.updateProperty(
+      'data',
+      exportRows().map((row) => ({ ...row, pct: 10 }))
+    );
+    expect(fill(0).getAttribute('part')).to.equal('progress-fill progress-fill--risk');
+    expect(background(fill(0))).to.equal(
+      computed('linear-gradient(90deg, #ef4444 0%, #f87171 100%)')
+    );
+  });
+
+  it('label formats the text from the value, record and percent', async () => {
+    const calls: unknown[][] = [];
+    await fx.updateColumns({
+      key: 'pct',
+      type: 'progress',
+      max: 200,
+      progress: {
+        label: (value, row, percent) => {
+          calls.push([value, (row as ExportRow).id, percent]);
+          return `${value} pts`;
+        },
+      },
+    } as ColumnConfiguration<ExportRow>);
+    expect([label(0), label(1)]).to.eql(['150 pts', '70 pts']);
+    expect(calls).to.deep.include([150, 0, 75]);
+    expect(calls).to.deep.include([70, 1, 35]);
+    // The tiers still read the percent: 75 is watch, 35 is risk.
+    expect(fill(0).getAttribute('part')).to.contain('progress-fill--watch');
+    expect(fill(1).getAttribute('part')).to.contain('progress-fill--risk');
+  });
+
+  it('an empty label falls back to the rounded percent', async () => {
+    await fx.updateColumns({
+      key: 'pct',
+      type: 'progress',
+      max: 300,
+      progress: { label: () => '' },
+    } as ColumnConfiguration<ExportRow>);
+    expect([label(0), label(1)]).to.eql(['50', '23']);
+  });
+
+  it('tiers: false paints every bar with the untiered fill, the brand by default', async () => {
+    await fx.updateColumns({
+      key: 'pct',
+      type: 'progress',
+      progress: { tiers: false },
+    } as ColumnConfiguration<ExportRow>);
+    for (const row of [0, 1]) {
+      expect(fill(row).getAttribute('part')).to.equal('progress-fill');
+      expect(backgroundColor(fill(row))).to.equal('rgb(13, 111, 211)');
+      expect(background(fill(row))).to.equal('none');
+    }
+    fx.grid.style.setProperty('--ag-progress-fill', 'rgb(47, 93, 58)');
+    expect(backgroundColor(fill(1))).to.equal('rgb(47, 93, 58)');
+    fx.grid.style.removeProperty('--ag-progress-fill');
+    fx.grid.style.setProperty('--ag-brand', 'rgb(1, 2, 3)');
+    expect(backgroundColor(fill(1)), 'follows the brand').to.equal('rgb(1, 2, 3)');
+  });
+
+  it('tiers: true keeps the default tiers', async () => {
+    await fx.updateColumns({
+      key: 'pct',
+      type: 'progress',
+      progress: { tiers: true },
+    } as ColumnConfiguration<ExportRow>);
+    expect(fill(1).getAttribute('part')).to.contain('progress-fill--watch');
+  });
+
+  it('tiers thresholds move the bands; a bound left out keeps its default', async () => {
+    await fx.updateColumns({
+      key: 'pct',
+      type: 'progress',
+      progress: { tiers: { good: 60 } },
+    } as ColumnConfiguration<ExportRow>);
+    expect(fill(1).getAttribute('part')).to.contain('progress-fill--good');
+    await fx.updateColumns({
+      key: 'pct',
+      type: 'progress',
+      progress: { tiers: { watch: 75 } },
+    } as ColumnConfiguration<ExportRow>);
+    expect(fill(0).getAttribute('part')).to.contain('progress-fill--good');
+    expect(fill(1).getAttribute('part')).to.contain('progress-fill--risk');
+    await fx.updateColumns({
+      key: 'pct',
+      type: 'progress',
+      progress: { tiers: { good: Number.NaN, watch: 'x' as never } },
+    } as ColumnConfiguration<ExportRow>);
+    expect(fill(1).getAttribute('part'), 'invalid bounds keep the defaults').to.contain(
+      'progress-fill--watch'
+    );
+  });
+
+  it('a tiers function picks the tier per row; null or an unknown name is untiered', async () => {
+    await fx.updateColumns({
+      key: 'pct',
+      type: 'progress',
+      progress: {
+        tiers: (_value, row, percent) =>
+          (row as ExportRow).id === 2
+            ? null
+            : (row as ExportRow).id === 3
+              ? ('bogus' as never)
+              : percent >= 100
+                ? 'risk'
+                : 'good',
+      },
+    } as ColumnConfiguration<ExportRow>);
+    expect(fill(0).getAttribute('part')).to.equal('progress-fill progress-fill--risk');
+    expect(fill(1).getAttribute('part')).to.equal('progress-fill progress-fill--good');
+    expect(fill(2).getAttribute('part')).to.equal('progress-fill');
+    expect(fill(3).getAttribute('part')).to.equal('progress-fill');
+  });
+
+  it('label is skipped for an empty cell, which keeps the 5.2.0 bar and "0"', async () => {
+    const calls: unknown[][] = [];
+    const tierCalls: unknown[] = [];
+    await fx.updateColumns({
+      key: 'pct',
+      type: 'progress',
+      progress: {
+        label: (value, _row, percent) => {
+          calls.push([value, percent]);
+          return `L${value}`;
+        },
+        tiers: (value) => {
+          tierCalls.push(value);
+          return 'good';
+        },
+      },
+    } as ColumnConfiguration<ExportRow>);
+    const pcts = [null, '', 0, '42'];
+    await fx.updateProperty(
+      'data',
+      exportRows().map((row, i) => ({ ...row, pct: (i < pcts.length ? pcts[i] : 50) as never }))
+    );
+    // null and '' draw an empty bar labelled "0", as before, without the formatter.
+    expect([label(0), label(1)]).to.eql(['0', '0']);
+    expect(fill(0).style.width).to.equal('0%');
+    // 0 and a numeric string are values: the formatter gets the raw value.
+    expect([label(2), label(3)]).to.eql(['L0', 'L42']);
+    expect(calls).to.deep.include([0, 0]);
+    expect(calls).to.deep.include(['42', 42]);
+    expect(calls.some(([value]) => value === null || value === '')).to.be.false;
+    // The tiers function still sees every drawn bar, empty ones included.
+    expect(tierCalls).to.include(null);
+  });
+
+  it('a max that is not positive falls back to 100 for the percent', async () => {
+    const percents: number[] = [];
+    await fx.updateColumns({
+      key: 'pct',
+      type: 'progress',
+      max: 0,
+      progress: {
+        label: (_value, _row, percent) => {
+          percents.push(percent);
+          return `${percent}%`;
+        },
+      },
+    } as ColumnConfiguration<ExportRow>);
+    // Row 0 is 150 (clamped to 100), row 1 is 70.
+    expect([label(0), label(1)]).to.eql(['100%', '70%']);
+    expect(percents.every((p) => p >= 0 && p <= 100)).to.be.true;
+  });
+
+  it('the label follows --ag-progress-label-fs and --ag-progress-label-min-w', async () => {
+    const labelEl = (row: number) =>
+      fx.cellRoot(row, 'pct').querySelector<HTMLElement>('[part~="progress-label"]')!;
+    const track = (row: number) =>
+      fx.cellRoot(row, 'pct').querySelector<HTMLElement>('[part~="progress-track"]')!;
+    // The 5.2.0 size and least width by default.
+    expect(getComputedStyle(labelEl(0)).fontSize).to.equal('11px');
+    expect(getComputedStyle(labelEl(0)).minWidth).to.equal('18px');
+
+    fx.grid.style.setProperty('--ag-progress-label-fs', '13px');
+    fx.grid.style.setProperty('--ag-progress-label-min-w', '6ch');
+    await fx.updateColumns({
+      key: 'pct',
+      type: 'progress',
+      max: 200,
+      // Labels of different lengths.
+      progress: { label: (value) => (Number(value) > 100 ? '11.5m' : '9k') },
+    } as ColumnConfiguration<ExportRow>);
+    expect(getComputedStyle(labelEl(0)).fontSize).to.equal('13px');
+    // A least width wider than either label: every track is the same length.
+    expect(labelEl(0).getBoundingClientRect().width).to.equal(
+      labelEl(1).getBoundingClientRect().width
+    );
+    expect(track(0).getBoundingClientRect().width).to.equal(track(1).getBoundingClientRect().width);
+  });
+
+  it('the tier fills follow --ag-progress-good, -watch and -risk, colour or gradient', async () => {
+    fx.grid.style.setProperty('--ag-progress-good', 'rgb(10, 20, 30)');
+    fx.grid.style.setProperty('--ag-progress-watch', 'linear-gradient(90deg, red, blue)');
+    expect(backgroundColor(fill(0))).to.equal('rgb(10, 20, 30)');
+    expect(background(fill(1))).to.equal(computed('linear-gradient(90deg, red, blue)'));
+  });
+});

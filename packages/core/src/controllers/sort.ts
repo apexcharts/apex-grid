@@ -251,23 +251,30 @@ export class SortController<T extends object> implements ReactiveController {
   }
 
   /**
-   * Applies `expressions` on top of the current sort, synchronously. With
-   * `animate` (the grid's `sort()`), a rendered grid's rows glide to their new
-   * order; without it (a restored or assigned sort) they do not. Fires no
+   * Applies `expressions` on top of the current sort, synchronously, or with
+   * `replace` in place of it. With `animate` (the grid's `sort()`), a rendered
+   * grid's rows glide to their new order; without it (a restored or assigned
+   * sort) they do not. A replacing sort clears and applies inside the one
+   * change, so it captures the rows once and plays one FLIP. Fires no
    * `sorting` or `sorted` event either way.
    */
   public sort(
     expressions: SortExpression<T> | SortExpression<T>[],
-    { animate = false }: { animate?: boolean } = {}
+    { animate = false, replace = false }: { animate?: boolean; replace?: boolean } = {}
   ) {
+    // A replacing sort starts each column from its defaults, as after clear().
     const resolved = asArray(expressions).map(
       (expr) =>
         ({
-          ...(this.state.get(expr.key) ?? this.#createDefaultExpression(expr.key)),
+          ...((replace ? undefined : this.state.get(expr.key)) ??
+            this.#createDefaultExpression(expr.key)),
           ...expr,
         }) as SortExpression<T>
     );
-    this.#changeProgrammatically(() => this._sort(resolved), animate);
+    this.#changeProgrammatically(() => {
+      if (replace) this.reset();
+      this._sort(resolved);
+    }, animate);
   }
 
   /**

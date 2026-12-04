@@ -55,3 +55,24 @@ export type SortExpression<T, K extends Keys<T> = Keys<T>> =
 
 /** Represents the sort state of the grid. */
 export type SortState<T> = Map<Keys<T>, SortExpression<T>>;
+
+/**
+ * Options for a programmatic sort, `grid.sort(expressions, options)`.
+ */
+export interface SortOptions {
+  /**
+   * Whether the expressions replace the current sort instead of adding to
+   * it. Defaults to `false`.
+   *
+   * @remarks
+   * With `true` the grid sorts by the given expressions alone, in the order
+   * given, and on a rendered grid the rows glide to the new order in one
+   * animation. Each column's options (`caseSensitive`, `comparer`) come from
+   * the expression or the column's `sort` configuration, not from an earlier
+   * sort of that column, as after `clearSort()`. An empty array clears the
+   * sort. An expression naming an unknown column or carrying an unknown
+   * direction is dropped with a console warning; when every one is dropped
+   * the current sort stays as it was.
+   */
+  replace?: boolean;
+}

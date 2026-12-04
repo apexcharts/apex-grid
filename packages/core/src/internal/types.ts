@@ -85,7 +85,8 @@ export type PropertyType<T, K extends Keys<T> = Keys<T>> =
  * - `'badge'` renders the value as a colored pill. Pick the look with
  *   {@link BaseColumnConfiguration.badgeVariant}.
  * - `'progress'` renders a number (0..`max`, default `max` 100) as a health
- *   bar; the fill color tiers at ≥80 / ≥65 / below.
+ *   bar; the fill color tiers at ≥80 / ≥65 / below. Set the label and the
+ *   tiers with {@link BaseColumnConfiguration.progress}.
  * - `'sparkline'` renders a `number[]` as an inline trend chart with an
  *   optional delta label ({@link BaseColumnConfiguration.showDelta}) and an
  *   accessible name ({@link BaseColumnConfiguration.sparkline}).
@@ -197,6 +198,63 @@ export interface ColumnSparklineConfiguration<T extends object, K extends Keys<T
    * the same as an empty cell.
    */
   label?: string | ((value: BasePropertyType<T, K>, data: T) => string);
+}
+
+/**
+ * The colour band of a `type: 'progress'` bar: `'good'`, `'watch'` or
+ * `'risk'`, painted with `--ag-progress-good`, `--ag-progress-watch` and
+ * `--ag-progress-risk`.
+ */
+export type ProgressTier = 'good' | 'watch' | 'risk';
+
+/**
+ * Configures `type: 'progress'` columns. Every field is optional; without it
+ * a progress column renders as it always has.
+ *
+ * @remarks
+ * The `percent` each function gets is the value as a share of the column's
+ * {@link BaseColumnConfiguration.max}, from 0 to 100: clamped, not rounded.
+ * The `value` is the field's raw value, not the number the bar was drawn
+ * from: a numeric string stays a string. A `null` or `''` value still draws
+ * an empty bar, as it always has.
+ */
+export interface ColumnProgressConfiguration<T extends object, K extends Keys<T> = Keys<T>> {
+  /**
+   * The text beside each cell's bar, a function of the cell's value, record
+   * and percent. Defaults to the percent rounded to a whole number (`'72'`).
+   * An empty string falls back to the default.
+   *
+   * @remarks
+   * The bar itself is not announced, so this text is what assistive
+   * technology reads for the cell. It is not called for a `null` or `''`
+   * value, which keeps its empty bar and the default `'0'`, so a formatter
+   * never receives a missing value (`undefined` draws no bar at all).
+   *
+   * @example
+   * ```ts
+   * { key: 'visits', type: 'progress', max: 12_200_000,
+   *   progress: { label: (value) => `${(value / 1e6).toFixed(1)}m`, tiers: false } }
+   * ```
+   */
+  label?: (value: BasePropertyType<T, K>, data: T, percent: number) => string;
+  /**
+   * How each bar picks its fill. Defaults to `true`.
+   *
+   * @remarks
+   * - `true`: the built-in tiers, `'good'` from 80 percent, `'watch'` from 65,
+   *   `'risk'` below.
+   * - `{ good, watch }`: the same tiers from your own lower bounds, in
+   *   percent; a bound left out keeps its default (`{ good: 90, watch: 50 }`).
+   * - A function of the value, record and percent that returns a
+   *   {@link ProgressTier}, or `null` for the untiered fill. Use it for a
+   *   scale where less is better, or to colour by another field.
+   * - `false`: every bar takes the untiered fill, `--ag-progress-fill`,
+   *   which defaults to the grid's brand colour.
+   */
+  tiers?:
+    | boolean
+    | { good?: number; watch?: number }
+    | ((value: BasePropertyType<T, K>, data: T, percent: number) => ProgressTier | null);
 }
 
 /** Visual variant for a `type: 'badge'` pill. */
@@ -495,6 +553,11 @@ export interface BaseColumnConfiguration<T extends object, K extends Keys<T> = K
    * the value text. Has no effect on columns with another `type`.
    */
   statusVariant?: StatusVariant | ((value: BasePropertyType<T, K>) => StatusVariant);
+  /**
+   * Configures `type: 'progress'` columns: the label beside the bar and how
+   * the bar picks its fill. Has no effect on columns with another `type`.
+   */
+  progress?: ColumnProgressConfiguration<T, K>;
   /**
    * Whether `type: 'sparkline'` columns render a trailing delta-% label.
    * Defaults to `true`. Has no effect on columns with another `type`.

@@ -53,13 +53,19 @@ import { build } from 'esbuild';
  * keyboard move and resize of the floating chart and Ask AI panels: the
  * shared panel geometry controller, its two controls and their styles, about
  * 1570 bytes. It had 1094 bytes of headroom.
+ *
+ * Enterprise index entry was re-baselined at 170653 bytes (2026-12-04) for
+ * the 5.3.0 header text tokens, progress column options and replacing
+ * `sort()`, with the header token wiring of the filter panel, focus rings
+ * and row-number corner and the check of a replacing sort's expressions.
+ * That took it 153 bytes over 170500; the new budget leaves 847.
  */
 const BUDGETS = {
   'core define (lit external)': 74_500,
   'core define (lit bundled)': 90_500,
   'enterprise define entry': 151_000,
   'enterprise lazy chunks': 20_000,
-  'enterprise index entry': 170_500,
+  'enterprise index entry': 171_500,
   'core ignite-ui add-on': 3_500,
 };
 

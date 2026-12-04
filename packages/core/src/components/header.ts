@@ -458,7 +458,12 @@ export default class ApexGridHeader<T extends object> extends LitElement {
       state?.direction === 'ascending'
         ? this.state.localize('header.sortedAscending')
         : state?.direction === 'descending'
-          ? this.state.localize('header.sortedDescending')
+          ? // Without the third state a descending sort turns ascending, not off.
+            this.state.localize(
+              this.state.host.sortConfiguration.triState === false
+                ? 'header.sortedDescendingToggle'
+                : 'header.sortedDescending'
+            )
           : this.state.localize('header.notSorted');
 
     return state || this.isSortable

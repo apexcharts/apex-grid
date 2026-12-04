@@ -11,6 +11,7 @@ import type {
   BadgeVariant,
   ChartColumnOptions,
   ColumnConfiguration,
+  ProgressTier,
   StatusVariant,
 } from './types.js';
 
@@ -590,18 +591,63 @@ const badgeType: ColumnTypeRenderer<object> = {
   },
 };
 
+/** The column fields a progress cell reads, free of the column's key type. */
+interface ProgressColumn {
+  max?: number;
+  progress?: {
+    label?: (value: unknown, data: object, percent: number) => string;
+    tiers?:
+      | boolean
+      | { good?: number; watch?: number }
+      | ((value: unknown, data: object, percent: number) => ProgressTier | null);
+  };
+}
+
+const PROGRESS_TIERS: ReadonlyArray<unknown> = ['good', 'watch', 'risk'];
+
+/** A threshold from the column's `tiers` object, or the default when it is not a number. */
+function bound(value: unknown, fallback: number): number {
+  return typeof value === 'number' && !Number.isNaN(value) ? value : fallback;
+}
+
+/** The tier of a bar at `pct`, or null for the untiered fill. */
+function progressTier(
+  tiers: NonNullable<ProgressColumn['progress']>['tiers'],
+  value: unknown,
+  data: object,
+  pct: number
+): ProgressTier | null {
+  if (tiers === false) return null;
+  if (typeof tiers === 'function') {
+    const tier = tiers(value, data, pct);
+    return PROGRESS_TIERS.includes(tier) ? (tier as ProgressTier) : null;
+  }
+  const own = tiers && typeof tiers === 'object' ? tiers : {};
+  return pct >= bound(own.good, 80) ? 'good' : pct >= bound(own.watch, 65) ? 'watch' : 'risk';
+}
+
 const progressType: ColumnTypeRenderer<object> = {
   display(ctx) {
     const n = toFiniteNumber(ctx.value);
     if (n === null) return html``;
-    const max = getPositiveMax(ctx.column as { max?: number }, 100);
+    const column = ctx.column as ProgressColumn;
+    const max = getPositiveMax(column, 100);
     const pct = Math.max(0, Math.min(100, (n / max) * 100));
-    const tier = pct >= 80 ? 'good' : pct >= 65 ? 'watch' : 'risk';
+    const tier = progressTier(column.progress?.tiers, ctx.value, ctx.data, pct);
+    // A label that is '' gets the default, as the other column labels do. A
+    // null or '' value draws as 0 (as in 5.2.0) and keeps that default, so
+    // the formatter never sees a missing value.
+    const empty = ctx.value == null || ctx.value === '';
+    const label =
+      (!empty && column.progress?.label?.(ctx.value, ctx.data, pct)) || String(Math.round(pct));
     return html`<span part="progress">
       <span part="progress-track">
-        <span part="progress-fill progress-fill--${tier}" style="width: ${pct}%"></span>
+        <span
+          part=${tier ? `progress-fill progress-fill--${tier}` : 'progress-fill'}
+          style="width: ${pct}%"
+        ></span>
       </span>
-      <span part="progress-label">${Math.round(pct)}</span>
+      <span part="progress-label">${label}</span>
     </span>`;
   },
 };

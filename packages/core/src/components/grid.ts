@@ -69,7 +69,7 @@ import type {
 import { asArray, autoGenerateColumns, getDisplayColumns } from '../internal/utils.js';
 import { watch } from '../internal/watch.js';
 import type { FilterExpression } from '../operations/filter/types.js';
-import type { SortExpression, SortingDirection } from '../operations/sort/types.js';
+import type { SortExpression, SortingDirection, SortOptions } from '../operations/sort/types.js';
 import { styles as gridStyles } from '../styles/grid/grid.css.js';
 import ApexGridCell from './cell.js';
 import ApexFilterRow from './filter-row.js';
@@ -912,6 +912,15 @@ function warnDropped(message: string): void {
  * @cssprop [--ag-text] - Primary text color.
  * @cssprop [--ag-text-body] - Row text color.
  * @cssprop [--ag-text-muted] - Muted text (roles, labels).
+ * @cssprop [--ag-header-text] - Column header labels and their sort, filter and menu icons, the column menu and the filter panel. Defaults to `--ag-text-body`; set it with `--ag-surface-elevated` for a dark header on a light body.
+ * @cssprop [--ag-header-text-muted] - Muted text of the header rows: column group labels, the expand-all toggle and the row-number corner. Defaults to `--ag-text-muted` (the corner to `--ag-text-subtle`).
+ * @cssprop [--ag-header-text-active] - The sorted column's label, its sort arrow and multi-sort index, an active filter icon, the header focus rings and the filter panel's selected items. Unset, the label takes `--ag-brand-strong` and the icons `--ag-brand`.
+ * @cssprop [--ag-progress-good] - Fill of a `type: 'progress'` bar in the good tier: a colour or a gradient (default: green gradient).
+ * @cssprop [--ag-progress-watch] - Fill of a progress bar in the watch tier (default: amber gradient).
+ * @cssprop [--ag-progress-risk] - Fill of a progress bar in the risk tier (default: red gradient).
+ * @cssprop [--ag-progress-fill] - Fill of an untiered progress bar (`progress: { tiers: false }`). Defaults to the brand colour.
+ * @cssprop [--ag-progress-label-fs] - Font size of the text beside a progress bar (default: 11px).
+ * @cssprop [--ag-progress-label-min-w] - Least width of the text beside a progress bar (default: 18px). Set it to the widest label, in `ch` with tabular figures, and every track in the column is the same length.
  * @cssprop [--ag-row-hover] - Row hover wash.
  * @cssprop [--ag-dark-grid-bg] - Host card background on `theme="dark"` grids. Dark grids read the `--ag-dark-*` colours instead of the light ones.
  * @cssprop [--ag-dark-surface] - Grid card background on dark grids (must be opaque).
@@ -922,6 +931,9 @@ function warnDropped(message: string): void {
  * @cssprop [--ag-dark-text] - Primary text color on dark grids.
  * @cssprop [--ag-dark-text-body] - Row text color on dark grids.
  * @cssprop [--ag-dark-text-muted] - Muted text (roles, labels) on dark grids.
+ * @cssprop [--ag-dark-header-text] - Column header labels and icons on dark grids. Defaults to `--ag-dark-text-body`.
+ * @cssprop [--ag-dark-header-text-muted] - Muted header row text on dark grids. Defaults to `--ag-dark-text-muted`.
+ * @cssprop [--ag-dark-header-text-active] - Sorted label, active header icons and header focus rings on dark grids. Unset, they keep the brand.
  * @cssprop [--ag-dark-row-hover] - Row hover wash on dark grids.
  * @cssprop [--ag-dark-shadow-card] - Elevated card shadow for dark grids (see `--ag-grid-shadow`).
  * @cssprop [--ag-row-h] - Row height.
@@ -2130,6 +2142,20 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
    */
   #replaceSort(entries: ReadonlyArray<unknown>, warn: (message: string) => void): void {
     this.stateController.sorting.reset();
+    const valid = this.#validSort(entries, warn);
+    if (valid.length) this.stateController.sorting.sort(valid);
+    this.requestUpdate(PIPELINE);
+  }
+
+  /**
+   * The entries of `entries` that can sort: each dropped one (not an object,
+   * an unknown column or an unknown direction) is reported through `warn`. An
+   * omitted direction is left out, so the column default applies.
+   */
+  #validSort(
+    entries: ReadonlyArray<unknown>,
+    warn: (message: string) => void
+  ): SortExpression<T>[] {
     const valid: SortExpression<T>[] = [];
     for (const entry of entries) {
       const { direction, ...rest } = (entry ?? {}) as SortExpression<T>;
@@ -2143,8 +2169,7 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
         warn(`sort: invalid direction "${String(direction)}"; dropped`);
       }
     }
-    if (valid.length) this.stateController.sorting.sort(valid);
-    this.requestUpdate(PIPELINE);
+    return valid;
   }
 
   /** Replace the filter with `entries` (unresolvable ones are dropped by `filter`). */
@@ -2379,25 +2404,52 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
    * Performs a sort operation in the grid based on the passed expression(s).
    *
    * @remarks
-   * Adds onto the current sort. {@link ApexGrid.sortExpressions} reflects it as
-   * soon as the call returns; the rows re-render at the next update. On a
-   * rendered grid the rows glide to their new order with the same animation a
-   * header click plays, skipped under `prefers-reduced-motion`. Unlike a
-   * header click it fires no `sorting` or `sorted` event and does not
-   * announce the sort (clearing a manual row order is still announced). A
-   * sort assigned through `sortExpressions` or `setState()` applies without
-   * the animation, and a `sort()` made while an assigned sort is still
-   * waiting for the next update adds to it and applies without the animation
-   * too.
+   * Adds onto the current sort, or with `{ replace: true }` replaces it.
+   * {@link ApexGrid.sortExpressions} reflects it as soon as the call returns;
+   * the rows re-render at the next update. On a rendered grid the rows glide
+   * to their new order with the same animation a header click plays, skipped
+   * under `prefers-reduced-motion`; a replacing sort is one change and one
+   * animation. Unlike a header click it fires no `sorting` or `sorted` event
+   * and does not announce the sort (clearing a manual row order is still
+   * announced). A sort assigned through `sortExpressions` or `setState()`
+   * applies without the animation, and a `sort()` made while an assigned sort
+   * is still waiting for the next update adds to it (or replaces it) and
+   * applies without the animation too.
+   *
+   * A replacing sort checks its expressions the way an assigned sort does:
+   * one naming an unknown column or carrying an unknown direction is dropped
+   * with a console warning, and when every one is dropped the current sort
+   * stays as it was. `sort([], { replace: true })` clears the sort. Made
+   * before the grid has any columns (data just assigned, columns not yet
+   * generated), it waits for them like an assigned sort.
+   *
+   * @example
+   * ```ts
+   * grid.sort({ key: 'visits', direction: 'descending' });
+   * // Later: sort by density alone, not by visits and then density.
+   * grid.sort({ key: 'density', direction: 'descending' }, { replace: true });
+   * ```
    */
-  public sort(expressions: SortExpression<T> | SortExpression<T>[]) {
-    if (this.#pendingSort) {
-      // Adds onto the assigned sort, which applies at the next update.
-      this.#pendingSort.push(...asArray(expressions));
+  public sort(expressions: SortExpression<T> | SortExpression<T>[], options?: SortOptions) {
+    const replace = options?.replace === true;
+    const entries = asArray(expressions);
+    if (this.#pendingSort || (replace && !this.columns.length)) {
+      // Adds onto (or replaces) the assigned sort, which applies at the next
+      // update; a replacing sort before any column exists waits the same way,
+      // so it is checked against the columns once they settle.
+      if (replace || !this.#pendingSort) this.#pendingSort = [...entries];
+      else this.#pendingSort.push(...entries);
       this.requestUpdate(PIPELINE);
       return;
     }
-    this.stateController.sorting.sort(expressions, { animate: true });
+    if (!replace) {
+      this.stateController.sorting.sort(expressions, { animate: true });
+      return;
+    }
+    const valid = this.#validSort(entries, warnDropped);
+    // A replacement whose every entry was dropped leaves the sort as it was.
+    if (entries.length && !valid.length) return;
+    this.stateController.sorting.sort(valid, { animate: true, replace: true });
   }
 
   /**

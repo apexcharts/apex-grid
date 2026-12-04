@@ -156,6 +156,20 @@ export class ExpansionController<T extends object> implements ReactiveController
     return this.#commit(next);
   }
 
+  #announce(added: number, removed: number, size: number) {
+    if (added === 1 && removed === 0) {
+      this.host.announce(this.host.localize('announce.rowExpanded'));
+    } else if (added === 0 && removed === 1) {
+      this.host.announce(this.host.localize('announce.rowCollapsed'));
+    } else if (added > 0 && removed === 0) {
+      // Only a pure expansion has a count to report; a swap that also
+      // collapses rows would be misread as "N rows expanded".
+      this.host.announce(this.host.localize('announce.rowsExpanded', { count: added }));
+    } else if (removed > 0 && size === 0) {
+      this.host.announce(this.host.localize('announce.allRowsCollapsed'));
+    }
+  }
+
   async #commit(next: Set<T>): Promise<boolean> {
     const added: T[] = [];
     const removed: T[] = [];
@@ -181,17 +195,9 @@ export class ExpansionController<T extends object> implements ReactiveController
     this.expanded = next;
     this.host.requestUpdate();
 
-    if (added.length === 1 && removed.length === 0) {
-      this.host.announce(this.host.localize('announce.rowExpanded'));
-    } else if (added.length === 0 && removed.length === 1) {
-      this.host.announce(this.host.localize('announce.rowCollapsed'));
-    } else if (added.length > 0 && removed.length === 0) {
-      // Only a pure expansion has a count to report; a swap that also
-      // collapses rows would be misread as "N rows expanded".
-      this.host.announce(this.host.localize('announce.rowsExpanded', { count: added.length }));
-    } else if (removed.length > 0 && next.size === 0) {
-      this.host.announce(this.host.localize('announce.allRowsCollapsed'));
-    }
+    // A row expanded before the grid first renders is its starting state, not
+    // a change anyone made, so it is not announced.
+    if (this.host.hasUpdated) this.#announce(added.length, removed.length, next.size);
 
     this.host.emitEvent('rowExpanded', {
       detail: { added, removed, expanded: Array.from(this.expanded) },

@@ -80,6 +80,7 @@ export const esLocale: GridLocaleText = {
   // Controles de cabecera
   'header.sortedAscending': 'Orden ascendente. Activar para orden descendente.',
   'header.sortedDescending': 'Orden descendente. Activar para quitar el orden.',
+  'header.sortedDescendingToggle': 'Orden descendente. Activar para orden ascendente.',
   'header.notSorted': 'Sin ordenar. Activar para orden ascendente.',
   'header.filterColumn': 'Filtrar columna',
   'header.columnMenu': 'Menú de columna',

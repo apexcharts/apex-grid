@@ -75,6 +75,8 @@ export const EN_LOCALE = {
   // Header controls
   'header.sortedAscending': 'Sorted ascending. Activate to sort descending.',
   'header.sortedDescending': 'Sorted descending. Activate to clear sort.',
+  /** The descending label when `sortConfiguration.triState` is `false`, where activating sorts ascending. */
+  'header.sortedDescendingToggle': 'Sorted descending. Activate to sort ascending.',
   'header.notSorted': 'Not sorted. Activate to sort ascending.',
   'header.filterColumn': 'Filter column',
   'header.columnMenu': 'Column menu',

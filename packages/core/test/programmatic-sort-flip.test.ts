@@ -282,6 +282,204 @@ describe('Programmatic sort FLIP', () => {
     }
   });
 
+  describe('sort(expressions, { replace: true }) (5.3.0)', () => {
+    /** Names ascending, case folded: ties keep the source order. */
+    const BY_NAME = [1, 5, 2, 6, 3, 7, 4, 8];
+
+    it('by default a second sort adds behind the first, which hides it', async () => {
+      fx.grid.sort({ key: 'id', direction: 'descending' });
+      await fx.flipped();
+      fx.grid.sort({ key: 'name', direction: 'ascending' });
+      expect(fx.grid.sortExpressions.map((e) => e.key)).to.eql(['id', 'name']);
+      await fx.flipped();
+      expect(fx.ids()).to.deep.equal(DESCENDING);
+    });
+
+    it('replaces the sort and animates the change as one FLIP', async () => {
+      // Restored, so no earlier FLIP is still running when the rows are captured.
+      fx.grid.setState({ sort: [{ key: 'id', direction: 'descending' }] });
+      await fx.flipped();
+      expect(recorder.flips).to.be.empty;
+
+      fx.grid.sort({ key: 'name', direction: 'ascending' }, { replace: true });
+      expect(fx.grid.sortExpressions.map((e) => [e.key, e.direction])).to.eql([
+        ['name', 'ascending'],
+      ]);
+      await fx.flipped();
+      expect(fx.ids()).to.deep.equal(BY_NAME);
+      // Each record moves from its descending slot (8 - id) to its slot by name.
+      const deltas = Object.fromEntries(
+        BY_NAME.map((id, slot) => [id, (8 - id - slot) * 36])
+      ) as Record<number, number>;
+      expectDeltas(recorder.flips, deltas);
+      expect(recorder.flips.length, 'one FLIP per row').to.equal(8);
+    });
+
+    it('takes several expressions in the order given', async () => {
+      fx.grid.sort([
+        { key: 'name', direction: 'ascending' },
+        { key: 'id', direction: 'ascending' },
+      ]);
+      await fx.flipped();
+      fx.grid.sort(
+        [
+          { key: 'id', direction: 'descending' },
+          { key: 'name', direction: 'descending' },
+        ],
+        { replace: true }
+      );
+      expect(fx.grid.sortExpressions.map((e) => [e.key, e.direction])).to.eql([
+        ['id', 'descending'],
+        ['name', 'descending'],
+      ]);
+      await fx.flipped();
+      expect(fx.ids()).to.deep.equal(DESCENDING);
+    });
+
+    it('starts each column from its configuration, not an earlier sort of it', () => {
+      fx.grid.sort({ key: 'name', direction: 'ascending', caseSensitive: true });
+      fx.grid.sort({ key: 'name', direction: 'descending' });
+      expect(fx.grid.sortExpressions[0].caseSensitive, 'additive keeps it').to.equal(true);
+      fx.grid.sort({ key: 'name', direction: 'ascending' }, { replace: true });
+      expect(fx.grid.sortExpressions[0].caseSensitive, 'replace drops it').to.equal(false);
+    });
+
+    it('an empty array clears the sort, animated', async () => {
+      fx.grid.setState({ sort: [{ key: 'id', direction: 'descending' }] });
+      await fx.flipped();
+      fx.grid.sort([], { replace: true });
+      expect(fx.grid.sortExpressions).to.eql([]);
+      await fx.flipped();
+      expect(fx.ids()).to.deep.equal(ASCENDING);
+      expectDeltas(recorder.flips, RESTORED);
+    });
+
+    it('fires no sorting or sorted event and announces nothing', async () => {
+      const events: string[] = [];
+      fx.grid.addEventListener('sorting', () => events.push('sorting'));
+      fx.grid.addEventListener('sorted', () => events.push('sorted'));
+      const announced: string[] = [];
+      fx.grid.announce = (message: string) => void announced.push(message);
+      fx.grid.sort({ key: 'id', direction: 'descending' }, { replace: true });
+      await fx.flipped();
+      expect(events).to.eql([]);
+      expect(announced).to.eql([]);
+    });
+
+    it('replaces a pending assigned sort, which applies without motion', async () => {
+      fx.grid.sortExpressions = [
+        { key: 'name', direction: 'ascending' },
+        { key: 'id', direction: 'ascending' },
+      ] as never;
+      fx.grid.sort({ key: 'id', direction: 'descending' }, { replace: true });
+      expect(fx.grid.sortExpressions.map((e) => e.key)).to.eql(['id']);
+      await fx.flipped();
+      expect(fx.ids()).to.deep.equal(DESCENDING);
+      expect(recorder.flips, 'the assigned sort applies without a FLIP').to.be.empty;
+    });
+
+    /** Runs `body` with console.warn captured, and returns the warnings. */
+    async function warnings(body: () => unknown): Promise<string[]> {
+      const seen: string[] = [];
+      // biome-ignore lint/suspicious/noConsole: capturing the dropped-expression warnings
+      const original = console.warn;
+      console.warn = (...args: unknown[]) => void seen.push(args.map(String).join(' '));
+      try {
+        await body();
+      } finally {
+        console.warn = original;
+      }
+      return seen;
+    }
+
+    it('drops an unknown column or direction with a warning and keeps the valid rest', async () => {
+      fx.grid.sort({ key: 'id', direction: 'descending' });
+      await fx.flipped();
+      const seen = await warnings(() =>
+        fx.grid.sort(
+          [
+            { key: 'nope', direction: 'ascending' },
+            { key: 'id', direction: 'sideways' },
+            { key: 'name', direction: 'ascending' },
+          ] as never,
+          { replace: true }
+        )
+      );
+      expect(seen).to.have.length(2);
+      expect(seen[0]).to.contain('unknown column "nope"');
+      expect(seen[1]).to.contain('invalid direction "sideways"');
+      expect(fx.grid.sortExpressions.map((e) => [e.key, e.direction])).to.eql([
+        ['name', 'ascending'],
+      ]);
+      await fx.flipped();
+      expect(fx.ids()).to.deep.equal(BY_NAME);
+    });
+
+    it('a replacement whose every expression is dropped leaves the sort as it was', async () => {
+      fx.grid.sort({ key: 'id', direction: 'descending' });
+      await fx.flipped();
+      const seen = await warnings(() =>
+        fx.grid.sort({ key: 'nope', direction: 'ascending' } as never, { replace: true })
+      );
+      expect(seen).to.have.length(1);
+      expect(fx.grid.sortExpressions.map((e) => [e.key, e.direction])).to.eql([
+        ['id', 'descending'],
+      ]);
+      await fx.flipped();
+      expect(fx.ids()).to.deep.equal(DESCENDING);
+    });
+
+    it('an unknown column replacing a pending assigned sort is dropped the same way', async () => {
+      fx.grid.sortExpressions = [{ key: 'id', direction: 'descending' }] as never;
+      const seen = await warnings(async () => {
+        fx.grid.sort(
+          [
+            { key: 'nope', direction: 'ascending' },
+            { key: 'name', direction: 'ascending' },
+          ] as never,
+          { replace: true }
+        );
+        await fx.flipped();
+      });
+      expect(seen).to.have.length(1);
+      expect(seen[0]).to.contain('unknown column "nope"');
+      expect(fx.grid.sortExpressions.map((e) => e.key)).to.eql(['name']);
+      expect(fx.ids()).to.deep.equal(BY_NAME);
+    });
+
+    it('made before the columns exist, it waits for them like an assigned sort', async () => {
+      const parent = document.createElement('div');
+      Object.assign(parent.style, { width: '600px', height: '400px' });
+      document.body.append(parent);
+      const grid = document.createElement('apex-grid') as unknown as ApexGrid<TestData>;
+      parent.append(grid as unknown as HTMLElement);
+      try {
+        // Auto-generated columns appear at the next update, not on assignment.
+        grid.autoGenerate = true;
+        grid.data = JSON.parse(JSON.stringify(data));
+        expect(grid.columns, 'no columns yet').to.be.empty;
+        const seen = await warnings(async () => {
+          grid.sort({ key: 'id', direction: 'descending' } as never, { replace: true });
+          expect(grid.sortExpressions.map((e) => e.key)).to.eql(['id']);
+          await fx.flipped(grid);
+        });
+        expect(seen, 'no column was dropped').to.eql([]);
+        expect(grid.sortExpressions.map((e) => [e.key, e.direction])).to.eql([
+          ['id', 'descending'],
+        ]);
+        expect(fx.ids(grid)).to.deep.equal(DESCENDING);
+      } finally {
+        parent.remove();
+      }
+    });
+
+    it('{ replace: false } and no options add, as before', () => {
+      fx.grid.sort({ key: 'id', direction: 'descending' }, { replace: false });
+      fx.grid.sort({ key: 'name', direction: 'ascending' }, {});
+      expect(fx.grid.sortExpressions.map((e) => e.key)).to.eql(['id', 'name']);
+    });
+  });
+
   it('clearSort(key) while an assigned sort is pending applies it without motion', async () => {
     fx.grid.sortExpressions = [
       { key: 'id', direction: 'descending' },

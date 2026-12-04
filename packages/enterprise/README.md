@@ -684,8 +684,9 @@ grid.contextMenu = false; // disable
 
 grid.contextMenu = {      // or replace the items
   items: (target) => [
-    // grid.sort() adds to the current sort, so clear it first to sort by this column only.
-    { id: 'sort-asc', label: 'Sort ascending', run: () => { grid.clearSort(); grid.sort({ key: target.column.key, direction: 'ascending' }); } },
+    // grid.sort() adds to the current sort; { replace: true } sorts by this column only
+    // (apex-grid 5.3.0 and later; before it, call grid.clearSort() first).
+    { id: 'sort-asc', label: 'Sort ascending', run: () => grid.sort({ key: target.column.key, direction: 'ascending' }, { replace: true }) },
     { id: 'copy', label: 'Copy', separatorBefore: true, run: (t) => copyCell(t) },
   ],
 };

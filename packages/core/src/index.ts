@@ -90,6 +90,7 @@ export type {
   ColumnDateFormat,
   ColumnFilterConfiguration,
   ColumnGroupConfiguration,
+  ColumnProgressConfiguration,
   ColumnSelectOption,
   ColumnSortConfiguration,
   ColumnSparklineConfiguration,
@@ -112,6 +113,7 @@ export type {
   PaginationMode,
   PaginationState,
   PinPosition,
+  ProgressTier,
   PropertyType,
   SelectionMode,
   StatusVariant,
@@ -137,6 +139,7 @@ export type {
   SortComparer,
   SortExpression,
   SortingDirection,
+  SortOptions,
   SortState,
 } from './operations/sort/types.js';
 export type { ApexGridSetupOptions } from './setup.js';
