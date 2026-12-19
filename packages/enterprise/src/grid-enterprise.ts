@@ -1,4 +1,4 @@
-import { LicenseManager, Watermark } from 'apex-commons';
+import { type ApexPlan, LicenseManager, planAtLeast, Watermark } from 'apex-commons';
 import type {
   ApexCellContext,
   ApexGridEventMap,
@@ -137,6 +137,9 @@ import {
   type TotalRowController,
 } from './features/total-row.js';
 import { buildXLSX, type XLSXCell, type XLSXExportOptions } from './features/xlsx.js';
+
+/** ApexGrid Enterprise is sold from the Premium plan up. */
+const GRID_ENTERPRISE_PLAN: ApexPlan = 'premium';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -2627,11 +2630,14 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
     if (!this.isConnected) return;
     const container = this.#watermarkContainer();
     if (!container) return;
-    if (LicenseManager.isLicenseValid()) {
-      Watermark.remove(container, { manage: false });
+    // Plan, never bare validity: a Pro or a free Community key is valid but
+    // does not include ApexGrid Enterprise.
+    const options = { manage: false, requires: GRID_ENTERPRISE_PLAN };
+    if (planAtLeast(GRID_ENTERPRISE_PLAN)) {
+      Watermark.remove(container, options);
       return;
     }
-    const node = Watermark.add(container, { manage: false });
+    const node = Watermark.add(container, options);
     node?.setAttribute('part', 'license-watermark');
     node?.setAttribute('aria-hidden', 'true');
   }

@@ -119,6 +119,41 @@ describe('ApexGridEnterprise licensing', () => {
     expect(watermarked(grid), 'watermark removed').to.be.false;
   });
 
+  // ApexGrid Enterprise is sold from Premium up. A Pro key, or a free Community
+  // key, is valid but does not include it, so the decision reads the plan,
+  // never validity alone.
+  for (const plan of ['community', 'pro']) {
+    it(`keeps the watermark with a valid ${plan} key`, async () => {
+      ApexGridEnterprise.setLicense(await signedKey({ plan }));
+      const grid = await mountGrid();
+      expect(LicenseManager.isLicenseValid()).to.be.true;
+      expect(watermarked(grid)).to.be.true;
+
+      await settleSignature();
+      expect(LicenseManager.getLicenseStatus().valid, 'still valid once verified').to.be.true;
+      expect(watermarked(grid), 'still marked once verified').to.be.true;
+    });
+
+    it(`keeps the watermark when a ${plan} key arrives after the render`, async () => {
+      const grid = await mountGrid();
+      expect(watermarked(grid)).to.be.true;
+
+      ApexGridEnterprise.setLicense(await signedKey({ plan }));
+      await elementUpdated(grid);
+      await settleSignature();
+      expect(watermarked(grid)).to.be.true;
+    });
+  }
+
+  it('removes the watermark with a valid Premium key', async () => {
+    ApexGridEnterprise.setLicense(await signedKey({ plan: 'premium' }));
+    const grid = await mountGrid();
+    expect(watermarked(grid)).to.be.false;
+
+    await settleSignature();
+    expect(watermarked(grid)).to.be.false;
+  });
+
   it('paints the shared apex-commons overlay, not a local copy', async () => {
     ApexGridEnterprise.setLicense('not-a-valid-key');
     const grid = await mountGrid();
