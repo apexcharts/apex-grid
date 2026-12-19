@@ -4,6 +4,17 @@ All notable changes to the `apex-grid-enterprise` (pro) package are documented
 here. This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.11.1] - 2026-12-19
+
+The Enterprise trial watermark stays until a Premium key is set.
+
+### Fixed
+- The trial watermark checked only that some licence key was valid, so a Pro
+  key cleared it, though Enterprise is sold from Premium up. It now needs a
+  Premium key or higher, and the grid's own re-check after signature
+  verification applies the same rule. Premium, Embedded and OEM keys behave as
+  before.
+
 ## [0.11.0] - 2026-11-14
 
 Keyboard move and resize for the floating chart and Ask AI panels, panels
