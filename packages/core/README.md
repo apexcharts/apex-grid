@@ -1085,7 +1085,7 @@ npm run build         # builds dist/ + custom-elements.json + typedoc
 
 Releases are automated by [.github/workflows/publish.yml](.github/workflows/publish.yml):
 
-1. Bump `"version"` in [package.json](package.json), the single source of truth. The build injects it into `dist/package.json`.
+1. Bump the version from the repo root with `npm version <x.y.z> -w packages/core --no-git-tag-version`. [package.json](package.json) is the single source of truth; the build injects it into `dist/package.json`. The bump's `version` hook runs `npm run release:write`, which dates the release (`releaseDate`, UTC) and rewrites `src/internal/release.generated.ts`; commit both. After a hand edit of `"version"`, run `npm run release:write -w packages/core` yourself: CI and the publish workflow run `release:check` and fail on a stale file.
 2. Commit with a message starting with `release:` and the same version, e.g. `release: 2.0.0` or `release: 2.0.0-rc.1`.
 3. Push to `main`.
 
@@ -1096,3 +1096,5 @@ Any push whose head commit does not start with `release:` is a no-op for the wor
 ## License
 
 See [LICENSE](LICENSE).
+
+The grid needs no license key. To set one (the same ApexCharts key every Apex product on the page reads), call `ApexGrid.setLicense(key)` once, before the first grid renders. Without a key, a grid on a production host logs one console line pointing at the free Community key: https://apexcharts.com/community-key/

@@ -27,6 +27,11 @@ import {
   type ExportOptions,
 } from '../internal/export.js';
 import type { CellInteractionKind } from '../internal/feature-module.js';
+import {
+  insideTrialWatermark,
+  noticeKeylessGrid,
+  setLicense as setPageLicense,
+} from '../internal/license.js';
 import { EventEmitterBase } from '../internal/mixins/event-emitter.js';
 import { registerComponent } from '../internal/register.js';
 import { columnSchema, type GridSchema, operandsByType } from '../internal/state-schema.js';
@@ -995,6 +1000,39 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
       ApexGridPaginator,
       ApexGridToolbar
     );
+  }
+
+  /**
+   * Sets the ApexCharts license key for the page. Every Apex product on the
+   * page reads the same key, and `ApexGridEnterprise.setLicense` sets that
+   * same key, so one call covers both grids. Validation is offline (no
+   * network).
+   *
+   * The community grid works the same with or without a key. A page without
+   * one logs a single console line on a production host, pointing at the free
+   * Community key.
+   */
+  public static setLicense(key: string): void {
+    setPageLicense(key);
+  }
+
+  /**
+   * Whether the free-tier notice (and, from the next major, the badge) is this
+   * element's to show. The enterprise grid answers false: it is a paid product
+   * with its own trial watermark, which a Community key does not remove.
+   */
+  protected communityBadgeApplies(): boolean {
+    return true;
+  }
+
+  /**
+   * Whether a premium trial watermark shows on or around this grid, in which
+   * case it says nothing else about the licence (one mark at a time). The
+   * community grid has none of its own; it answers for a component it renders
+   * inside, such as a detail grid in a keyless enterprise grid.
+   */
+  protected trialWatermarkShown(): boolean {
+    return insideTrialWatermark(this);
   }
 
   protected stateController = this.createStateController();
@@ -2202,6 +2240,7 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     this.#syncBodyTabStop();
     this.stateController.navigation.reconcileFocus();
     this.#emitStateChangedIfNeeded();
+    this.#askKeylessNotice();
   }
 
   /**
@@ -2353,6 +2392,18 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     this.#labelObserver.observe(this, {
       attributeFilter: ['aria-label', 'aria-labelledby', 'aria-describedby'],
     });
+    this.#askKeylessNotice();
+  }
+
+  /**
+   * One console line per page when no key is set on a production host. Asked
+   * on connect and on every render, as apex-commons expects: it dedupes, does
+   * the host check and reads the predicate again when the line is due, 2
+   * seconds on. A check that comes due quiet (another product's trial
+   * watermark showed) frees the page slot, and only a later ask fills it.
+   */
+  #askKeylessNotice(): void {
+    if (this.communityBadgeApplies()) noticeKeylessGrid(() => this.trialWatermarkShown());
   }
 
   public override disconnectedCallback(): void {

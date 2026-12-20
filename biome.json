@@ -13,7 +13,8 @@
       "packages/*/scripts/**/*.js",
       "test-setup/**/*.js",
       "!packages/react/src/generated/**",
-      "!packages/react/src/events.ts"
+      "!packages/react/src/events.ts",
+      "!packages/core/src/internal/release.generated.ts"
     ],
     "ignoreUnknown": true
   },

@@ -6,6 +6,20 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased] (5.3.1)
 
+### Added
+- `ApexGrid.setLicense(key)` sets the ApexCharts license key for the page,
+  the same key every Apex product reads, `ApexGridEnterprise.setLicense`
+  included, so one call covers both grids. The community grid works the
+  same with or without a key.
+- A page that sets no key logs one console warning on a production host
+  (never on localhost or another development host), about 2 seconds after
+  the first grid connects: from the next major version, keyless production
+  pages show a small ApexCharts badge, and a free Community key removes it.
+  Nothing on the page changes. A key set within those 2 seconds, or
+  `window.Apex.license`, keeps it quiet, and so does a detail grid inside a
+  keyless `apex-grid-enterprise`, which shows its own trial watermark.
+- `apex-commons` (`^0.13.0`) is now a runtime dependency.
+
 ### Fixed
 - Pinned rows can be reached with the keyboard. Before, arrow keys,
   Ctrl/Cmd+Home and Ctrl/Cmd+End stopped at the edge of the body, so a row

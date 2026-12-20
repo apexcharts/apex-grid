@@ -9,6 +9,14 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 Ships with apex-grid 5.3.1 and requires it (`^5.3.1`; the dependency floor is
 raised when the release is prepared, once core's version is 5.3.1).
 
+### Changed
+- `ApexGridEnterprise.setLicense` and `ApexGrid.setLicense` set the same
+  page-wide key, so one call covers the community and enterprise grids. An
+  enterprise grid never logs the community grid's keyless console notice:
+  its trial watermark already says it needs a Premium key.
+- `apex-commons` moves to `^0.13.0`, the range apex-grid uses, so an app
+  installs one copy.
+
 ### Fixed
 - Shift+Arrow range extension leaves a pinned row and an expanded row's
   detail panel to the grid's navigation. apex-grid 5.3.1 lets the keyboard

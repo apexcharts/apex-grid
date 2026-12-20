@@ -20,9 +20,13 @@ import { LicenseManager } from 'apex-commons';
 /** The private half of the throwaway keypair installed by {@link installSigningKey}. */
 let signingKey: CryptoKey | null = null;
 
-/** `publicKeysSpki` is private to the class, and deliberately overridable in tests. */
+/**
+ * `publicKeysSpki` (paid `APEX-` keys) and `publicKeysSpkiV2` (Community
+ * `APEX2-` keys) are private to the class, and deliberately overridable in tests.
+ */
 interface SigningKeyList {
   publicKeysSpki: string[];
+  publicKeysSpkiV2: string[];
 }
 
 function toBase64(bytes: ArrayBuffer): string {
@@ -57,7 +61,9 @@ export async function installSigningKey(): Promise<void> {
     'verify',
   ]);
   const spki = await crypto.subtle.exportKey('spki', pair.publicKey);
+  // The same throwaway key for both envelopes; production keeps them apart.
   (LicenseManager as unknown as SigningKeyList).publicKeysSpki = [toBase64(spki)];
+  (LicenseManager as unknown as SigningKeyList).publicKeysSpkiV2 = [toBase64(spki)];
   signingKey = pair.privateKey;
 }
 
@@ -69,9 +75,40 @@ export interface SignedKeyOptions {
   plan?: string;
 }
 
-/** Mint a signed key in the canonical `APEX-` format, valid for this build. */
+/** Unpadded base64url, the encoding of both halves of an `APEX2-` key. */
+function toBase64Url(bytes: ArrayBuffer | Uint8Array): string {
+  let binary = '';
+  for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Mint a Community key in the `APEX2-` format, the only one apex-commons
+ * (0.12.0 on) accepts for the Community tier: `<base64url(JSON)>.<base64url(sig)>`
+ * over `v2|iat|exp|community|domains|project`.
+ */
+async function signedCommunityKey(options: SignedKeyOptions): Promise<string> {
+  const iat = options.issueDate ?? '2020-01-01';
+  const exp = options.expiryDate ?? '2999-01-01';
+  const domains = options.domains && options.domains.length > 0 ? options.domains.join(',') : '';
+  const signature = await crypto.subtle.sign(
+    { hash: 'SHA-256', name: 'ECDSA' },
+    signingKey!,
+    new TextEncoder().encode(`v2|${iat}|${exp}|community|${domains}|`)
+  );
+  const payload: Record<string, unknown> = { v: 2, tier: 'community', iat, exp };
+  if (options.domains) payload.domains = options.domains;
+  const body = new TextEncoder().encode(JSON.stringify(payload));
+  return `APEX2-${toBase64Url(body)}.${toBase64Url(signature)}`;
+}
+
+/**
+ * Mint a signed key valid for this build: the canonical `APEX-` format for a
+ * paid plan, `APEX2-` for `plan: 'community'`.
+ */
 export async function signedKey(options: SignedKeyOptions = {}): Promise<string> {
   if (!signingKey) throw new Error('call installSigningKey() before signedKey()');
+  if (options.plan === 'community') return signedCommunityKey(options);
   const data = {
     domains: options.domains,
     expiryDate: options.expiryDate ?? '2999-01-01',

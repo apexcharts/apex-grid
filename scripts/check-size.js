@@ -69,13 +69,24 @@ import { build } from 'esbuild';
  * fixes. About 1510 bytes external and 1200 bundled in core (from 72993 and
  * 89323), 1360 in the index entry (from 170673). That took them 5, 26 and
  * 533 bytes over; the new budgets leave 495, 474 and 467.
+ *
+ * Core define (lit external), core define (lit bundled) and enterprise index
+ * entry were re-baselined at 79755, 95764 and 173732 bytes (2026-12-20) for
+ * the Community key work (plan 39): `ApexGrid.setLicense` and the keyless
+ * console notice make apex-commons a runtime dependency of core. Its single
+ * minified ES module does not tree-shake below about 4.3 KB gzip whatever is
+ * imported, and the licence and notice code it brings is about 5.1 KB, so
+ * core grew about 5250 bytes (from 74505 and 90525). Enterprise already
+ * shipped commons: moving it from 0.11 to 0.13 took the index entry about
+ * 130 bytes past its old budget, and the notice code about 1100 more (from
+ * 172633). The new budgets leave 245, 236 and 268.
  */
 const BUDGETS = {
-  'core define (lit external)': 75_000,
-  'core define (lit bundled)': 91_000,
+  'core define (lit external)': 80_000,
+  'core define (lit bundled)': 96_000,
   'enterprise define entry': 151_000,
   'enterprise lazy chunks': 20_000,
-  'enterprise index entry': 172_500,
+  'enterprise index entry': 174_000,
   'core ignite-ui add-on': 3_500,
 };
 

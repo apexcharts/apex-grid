@@ -97,6 +97,14 @@ jobs:
       - run: npm install -g npm@11
       - run: npm ci
 
+      # apex-grid reports RELEASE (packages/core/src/internal/release.generated.ts)
+      # to apex-commons. It is written at the version bump (`npm version` runs
+      # `release:write`), so it must name the version being published, with a
+      # real date no later than today: a future date would mark keys lapsed.
+      - name: Check the core release file
+        if: contains(steps.parse.outputs.releases, 'packages/core|')
+        run: npm run release:check -w packages/core
+
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
 

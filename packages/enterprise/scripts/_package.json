@@ -37,7 +37,7 @@
   },
   "customElements": "custom-elements.json",
   "dependencies": {
-    "apex-commons": "^0.11.0",
+    "apex-commons": "^0.13.0",
     "apex-grid": "^5.1.0"
   },
   "peerDependencies": {

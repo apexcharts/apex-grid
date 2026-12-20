@@ -924,10 +924,28 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
   /**
    * Sets the global ApexCharts license key. Without a valid key the grid renders
    * with a watermark. Validation is offline (no network).
+   *
+   * Sets the same page-wide key {@link ApexGrid.setLicense} does, so one key
+   * serves the community and enterprise grids alike. Calls apex-commons
+   * directly rather than the core static, so it keeps working next to an older
+   * apex-grid that has no `setLicense` of its own.
    */
-  public static setLicense(key: string): void {
+  public static override setLicense(key: string): void {
     LicenseManager.setLicense(key);
     ApexGridEnterprise.#refreshAll();
+  }
+
+  /**
+   * Never: this is a paid product with its own trial watermark, which a free
+   * Community key does not remove, so the Community notice would mislead.
+   */
+  protected override communityBadgeApplies(): boolean {
+    return false;
+  }
+
+  /** The same decision {@link #syncWatermark} paints from. */
+  protected override trialWatermarkShown(): boolean {
+    return !planAtLeast(GRID_ENTERPRISE_PLAN);
   }
 
   static #refreshAll(): void {
