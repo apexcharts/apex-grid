@@ -602,8 +602,8 @@ export default class ApexGridCell<T extends object> extends LitElement {
   #commitAndTab(event: KeyboardEvent): void {
     event.preventDefault();
     if (this.#inPinnedBand) {
-      // Pinned rows sit outside the body's keyboard model: commit and keep
-      // focus on this cell.
+      // Tab from an editor walks the body's cells only: in a pinned row it
+      // commits and keeps focus on this cell, where the arrows carry on.
       this.#refocusAfterEdit = true;
       void this.#commit();
       return;

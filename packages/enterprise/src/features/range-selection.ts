@@ -377,6 +377,11 @@ export class RangeSelectionController<T extends object>
   #onExtendKeydown = (event: KeyboardEvent): void => {
     if (!this.enabled || event.altKey) return;
     if (!event.shiftKey) return;
+    // Ranges index the body's view rows. With the cursor in a pinned band or
+    // on a detail panel there is no body cell to extend from (or to), so the
+    // keys are left to the grid's navigation.
+    const active = this.state.active;
+    if (active.band || active.detail) return;
 
     const columns = this.#visibleColumns();
     const lastRow = (this.host.pageItems as unknown[]).length - 1;

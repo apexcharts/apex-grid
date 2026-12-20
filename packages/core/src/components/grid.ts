@@ -5,6 +5,7 @@ import { styleMap } from 'lit/directives/style-map.js';
 import { DataOperationsController } from '../controllers/data-operation.js';
 import { GridDOMController } from '../controllers/dom.js';
 import { viewIndexer } from '../controllers/history.js';
+import { activeNodeAt } from '../controllers/navigation.js';
 import { DEFAULT_PAGINATION } from '../controllers/pagination.js';
 import type { RowPinPosition } from '../controllers/row-pin.js';
 import type { RowDropPosition } from '../controllers/row-reorder.js';
@@ -3373,13 +3374,15 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
    * it (the grid in a master-detail panel renders inside one of this grid's
    * rows, so its events cross this grid's body on their way out). The first
    * grid, or grid body, on the composed path from the event origin outward is
-   * the one that owns it.
+   * the one that owns it. This grid's shadow root counts as the grid: a
+   * focus event between two of its elements (the body and a pinned band, or
+   * two band rows) stops there, since both sides retarget to the host.
    *
    * @param event - an event that reached this grid.
    */
   public ownsEvent(event: Event): boolean {
     for (const node of event.composedPath()) {
-      if (node === this || node === this.scrollContainer) return true;
+      if (node === this || node === this.scrollContainer || node === this.shadowRoot) return true;
       if (node instanceof ApexGrid || node instanceof ApexVirtualizer) return false;
     }
     return false;
@@ -3389,14 +3392,16 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
    * Roving tabindex: once a rendered cell is active it is the body's single
    * tab stop, so the scroll container leaves the tab order. Keeping both
    * focusable would make Shift+Tab bounce off the container back into the
-   * grid (a keyboard trap). With no active cell, or with the active row
+   * grid (a keyboard trap). A cell in a pinned band is always rendered, so it
+   * keeps the tab stop too. With no active cell, or with the active body row
    * scrolled out of the rendered window, the container is the tab stop.
    */
   #syncBodyTabStop(): void {
     const body = this.scrollContainer;
     if (!body) return;
     const active = this.stateController.active;
-    body.tabIndex = active !== SENTINEL_NODE && body.isRendered(active.row) ? -1 : 0;
+    const rendered = active !== SENTINEL_NODE && (!!active.band || body.isRendered(active.row));
+    body.tabIndex = rendered ? -1 : 0;
   }
 
   /**
@@ -3433,25 +3438,34 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     const path = event.composedPath();
     const target = path.find((el) => el instanceof ApexGridCell) as ApexGridCell<T> | undefined;
     if (target) {
-      this.stateController.active = {
-        column: target.column.key,
-        row: target.row.index,
-      };
+      // A cell in a pinned band is named by its band and its place there.
+      this.stateController.active = activeNodeAt(
+        target.column.key,
+        target.row.index,
+        target.row.band
+      );
       // The active cell is the body's roving tab stop; give it real focus so
       // keyboard navigation continues from the clicked cell. Skip while an
       // editor is open (the editor owns focus).
       if (!target.editing) target.focus({ preventScroll: true });
-    } else {
-      // A row a feature module renders full width (a group header, a total
-      // row) has no cells; a click on its focus target makes it the active
-      // row, keeping the column (the clamp settles it when nothing was active).
-      const row = path.find((el) => el instanceof ApexGridRow) as ApexGridRow<T> | undefined;
-      const cell = row?.presentedCell;
-      if (row && cell && path.includes(cell)) {
-        const { column } = this.stateController.active;
-        this.stateController.active = { column, row: row.index };
-      }
+      return;
     }
+    const row = path.find((el) => el instanceof ApexGridRow) as ApexGridRow<T> | undefined;
+    if (!row) return;
+    const { column } = this.stateController.active;
+    // A row a feature module renders full width (a group header, a total
+    // row) has no cells; a click on its focus target makes it the active
+    // row, keeping the column (the clamp settles it when nothing was active).
+    const cell = row.presentedCell;
+    if (cell && path.includes(cell)) {
+      this.stateController.active = activeNodeAt(column, row.index, row.band);
+    }
+    // A click in a detail panel leaves the cursor alone. Moving it would
+    // re-render the rows, and the panel's template with them: a template
+    // that returns DOM nodes rather than a Lit template hands over new ones,
+    // which would take away the control just clicked, its typed text, or a
+    // text selection the click ended. A key pressed on the panel itself
+    // moves the cursor there first (see bodyKeydownHandler).
   }
 
   protected bodyKeydownHandler(event: KeyboardEvent) {
@@ -3461,12 +3475,23 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     if (!this.ownsEvent(event)) return;
     const origin = event.composedPath()[0];
     const fromBody = this.scrollContainer.isSameNode(event.target as HTMLElement);
+    const row = event.target instanceof ApexGridRow ? event.target : null;
+    const fromPanel = row !== null && row.detailPanel === origin;
     const fromCell =
       (origin instanceof ApexGridCell && !origin.editing) ||
-      (event.target instanceof ApexGridRow && event.target.presentedCell === origin);
-    if (fromBody || fromCell) {
-      this.stateController.navigation.navigate(event);
+      (row !== null && row.presentedCell === origin) ||
+      fromPanel;
+    if (!fromBody && !fromCell) return;
+    const navigation = this.stateController.navigation;
+    if (fromPanel) {
+      // Focus reached the panel with a click (which leaves the cursor where
+      // it was, see bodyClickHandler): the key starts from the panel.
+      const { active } = this.stateController;
+      if (active.row !== row.index || active.band !== row.band || !active.detail) {
+        this.stateController.active = activeNodeAt(active.column, row.index, row.band, true);
+      }
     }
+    navigation.navigate(event);
   }
 
   /**
@@ -3575,13 +3600,31 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     `;
   }
 
+  /**
+   * A pinned band's rows take part in keyboard navigation like the body's
+   * (the top band before the body, the bottom band after it), so the band
+   * listens for the same keys, focus moves and clicks the body does. Its rows
+   * re-bind by position (unpinning a row hands its element to the next one),
+   * so focus follows the cursor after such a change, not the element (see
+   * NavigationController.hostUpdate).
+   */
+  protected renderPinnedBand(band: 'top' | 'bottom', rows: T[], ariaRowOffset: number) {
+    return html`<div
+      part="pinned-rows pinned-${band}"
+      @click=${this.bodyClickHandler}
+      @keydown=${this.bodyKeydownHandler}
+      @focusin=${this.bodyFocusHandler}
+      @focusout=${this.bodyFocusOutHandler}
+    >
+      ${rows.map((data, i) => this.DOM.pinnedRowRenderer(data, band, i, ariaRowOffset))}
+    </div>`;
+  }
+
   protected renderPinnedTop() {
     const rowPin = this.stateController.rowPin;
     const rows = rowPin.pinnedRows.top;
     if (rows.length === 0) return nothing;
-    return html`<div part="pinned-rows pinned-top">
-      ${rows.map((data, i) => this.DOM.pinnedRowRenderer(data, i, this.DOM.headerRowCount))}
-    </div>`;
+    return this.renderPinnedBand('top', rows, this.DOM.headerRowCount);
   }
 
   protected renderPinnedBottom() {
@@ -3591,9 +3634,7 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     // Pinned-bottom rows follow the chrome rows, the pinned-top band, and the
     // body in the aria-rowindex sequence.
     const offset = this.DOM.headerRowCount + rowPin.pinnedRows.top.length + this.pageItems.length;
-    return html`<div part="pinned-rows pinned-bottom">
-      ${rows.map((data, i) => this.DOM.pinnedRowRenderer(data, i, offset))}
-    </div>`;
+    return this.renderPinnedBand('bottom', rows, offset);
   }
 
   protected renderFilterRow() {

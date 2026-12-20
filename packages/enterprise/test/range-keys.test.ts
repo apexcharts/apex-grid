@@ -403,6 +403,29 @@ describe('range selection keys and pointer', () => {
     expect(grid.getSelectionBounds()).to.equal(null);
   });
 
+  it('Shift+Arrow on an active pinned cell starts no range on the body', async () => {
+    const data = rows();
+    const grid = await mount({ data });
+    (grid as unknown as { rowPinning: unknown }).rowPinning = { enabled: true };
+    await grid.updateComplete;
+    (grid as unknown as { pinRow(row: Row, at: 'top'): boolean }).pinRow(data[3], 'top');
+    await settle(grid);
+
+    const pinnedCell = deepQueryAll(grid.shadowRoot!, 'apex-grid-cell').find(
+      (cell) =>
+        (cell as unknown as { row?: { data?: Row } }).row?.data === data[3] &&
+        String((cell as unknown as { column: { key: string } }).column.key) === 'amount'
+    )!;
+    // The click makes the pinned cell active: the cursor names it by its
+    // band and its place there (row 0 of the top band), not a body row.
+    (pinnedCell as HTMLElement).click();
+    await settle(grid);
+    grid.clearRangeSelection();
+    key(pinnedCell, 'ArrowDown', { shift: true });
+    await settle(grid);
+    expect(grid.getSelectionBounds(), 'no range on body rows 0 and 1').to.equal(null);
+  });
+
   // --- ent-range-a-5 / ent-range-b-9: pointercancel and disconnect --------
 
   describe('abandoned drags', () => {

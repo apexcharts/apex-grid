@@ -4,6 +4,20 @@ All notable changes to the `apex-grid-enterprise` (pro) package are documented
 here. This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+Ships with apex-grid 5.3.1 and requires it (`^5.3.1`; the dependency floor is
+raised when the release is prepared, once core's version is 5.3.1).
+
+### Fixed
+- Shift+Arrow range extension leaves a pinned row and an expanded row's
+  detail panel to the grid's navigation. apex-grid 5.3.1 lets the keyboard
+  reach pinned rows and detail panels, and names a pinned row's active cell
+  by its position in its band. Read as a body row, that position started a
+  range on body rows the user never touched (Shift+ArrowDown on the first
+  pinned row selected the first two body rows). Ranges still cover body rows
+  only.
+
 ## [0.11.1] - 2026-12-19
 
 The Enterprise trial watermark stays until a Premium key is set.

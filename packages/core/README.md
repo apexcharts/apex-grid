@@ -435,7 +435,7 @@ const columns = [
 - `label(value, row, percent)` returns the text beside the bar. `percent` is the value's share of `max`, from 0 to 100, clamped and not rounded. An empty string falls back to the percent. `value` is the field's raw value (a numeric string stays a string), and the formatter is not called for a `null` or `''` value, which draws an empty bar labelled `0` as before (`undefined` draws no bar). The bar itself is not announced, so the label is what a screen reader reads for the cell.
 - `tiers` is `true` (the default tiers), `{ good, watch }` (your own lower bounds in percent; one left out keeps its default), a function of the value, row and percent that returns `'good'`, `'watch'`, `'risk'` or `null`, or `false`. A bar with no tier (`false`, or `null` from the function) takes `--ag-progress-fill`, the brand colour unless set.
 - The fills are tokens: `--ag-progress-good`, `--ag-progress-watch`, `--ag-progress-risk` and `--ag-progress-fill`, each a colour or a gradient (see [Customize the look](#3-optional-customize-the-look)).
-- The label's size is `--ag-progress-label-fs` (default `11px`) and its least width `--ag-progress-label-min-w` (default `18px`). The track takes the rest of the cell, so a label wider than the least width shortens its bar. When bars in a column are compared, set the least width to the widest label (for example `5ch`, with tabular figures) so every track is the same length.
+- The label's size is `--ag-progress-label-fs` (default `11px`) and its least width `--ag-progress-label-min-w` (default `18px`). The track takes the rest of the cell, so a label wider than the least width shortens its bar, and in a column too narrow for both the bar shrinks away before the label leaves the cell. When bars in a column are compared, set the least width to the widest label (for example `5ch`, with tabular figures) so every track is the same length.
 
 ### Inline editing
 
@@ -491,13 +491,23 @@ it moves. Keys, with editing enabled where relevant:
 |---|---|
 | Arrow keys | Move the active cell |
 | Home / End | First / last cell **in the row** |
-| Ctrl/Cmd+Home / Ctrl/Cmd+End | First / last cell of the grid |
+| Ctrl/Cmd+Home / Ctrl/Cmd+End | First / last cell of the grid (a pinned row when there is one) |
 | PageUp / PageDown | Move up / down by a viewport page |
 | Enter or F2 | Open the active cell's editor |
+| Enter or F2 (on a detail panel) | Move to the first control in the panel |
 | Enter / Tab (while editing) | Commit (Tab commits and moves) |
 | Escape (while editing) | Cancel the edit |
 | Space | Toggle row selection (selection column) |
 | Ctrl/Cmd+Z / Ctrl/Cmd+Y | Undo / redo (with history enabled) |
+
+Rows run in the order they are shown, which is also their `aria-rowindex`
+order: the rows pinned to the top, the body, then the rows pinned to the
+bottom. ArrowUp from the first body row moves into the top band and ArrowDown
+from the last body row into the bottom band, on every page. An expanded row's
+detail panel is a stop of its own: ArrowDown from the row lands on the panel,
+the next ArrowDown on the row below, and Left, Right, Home and End do nothing
+there. Tab (or Enter) moves into a control in the panel, and Shift+Tab comes
+back to it. Tab from an editor in a pinned row commits and stays on that cell.
 
 A keyboard-driven commit or cancel returns focus to the cell, so navigation
 continues from where you were. Sorting, filtering, selection, paging, row
@@ -593,7 +603,7 @@ grid.unpinRow(data[0]);
 grid.pinnedRows;                    // { top: T[], bottom: T[] }
 ```
 
-Pinned rows render in sticky top / bottom bands outside the virtualizer and are lifted out of the scrollable set (no duplication). Selection and styling work by row reference. Replacing `grid.data` carries the pins onto the new rows (by `rowId` when set, else a pin whose row left the data is dropped). While `rowPinning.enabled` is false the pinned rows return to the body and `pinnedRows` reports none, but the pins are kept (`getState` still saves them) and re-enabling brings them back. Events: `rowPinning` (cancellable), `rowPinned`.
+Pinned rows render in sticky top / bottom bands outside the virtualizer and are lifted out of the scrollable set (no duplication). Selection and styling work by row reference. The keyboard reaches them like body rows (see [Keyboard navigation and accessibility](#keyboard-navigation-and-accessibility)): the active cell follows its row when it is pinned or unpinned. Pinned rows are not reorder sources. Replacing `grid.data` carries the pins onto the new rows (by `rowId` when set, else a pin whose row left the data is dropped). While `rowPinning.enabled` is false the pinned rows return to the body and `pinnedRows` reports none, but the pins are kept (`getState` still saves them) and re-enabling brings them back. Events: `rowPinning` (cancellable), `rowPinned`.
 
 ### Row drag-reorder
 

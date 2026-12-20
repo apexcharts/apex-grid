@@ -77,7 +77,12 @@
     position: relative;
     flex: 1;
     block-size: 5px;
-    min-inline-size: 40px;
+
+    // The track is the part that gives way: it takes what the label leaves and
+    // shrinks, down to nothing, before the cell overflows. A fixed floor here
+    // pushed the label past the cell (and past the grid's edge, scrolling it
+    // sideways) in any column narrower than the floor, the gap and the label.
+    min-inline-size: 0;
     border-radius: 3px;
     background: var(--_ag-progress-track);
     overflow: hidden;

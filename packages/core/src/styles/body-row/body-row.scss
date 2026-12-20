@@ -211,8 +211,10 @@ $accent: var(--cell-active-border-color, var(--_ag-brand));
         color: var(--_ag-brand-strong);
     }
 
+    // Solid brand: a half-transparent ring falls under the 3:1 a focus
+    // indicator needs against the row (WCAG 1.4.11).
     &:focus-visible {
-        outline: 2px solid color-mix(in srgb, var(--_ag-brand) 50%, transparent);
+        outline: 2px solid var(--_ag-brand);
         outline-offset: 2px;
     }
 
@@ -245,6 +247,13 @@ $accent: var(--cell-active-border-color, var(--_ag-brand));
     inline-size: var(--apex-host-width, 100%);
     box-sizing: border-box;
     overflow: hidden;
+    outline: none;
+}
+
+// The panel is a keyboard stop of its own (ArrowDown from its row). Active,
+// it takes the active cell's ring.
+[part='detail-panel'][data-active] {
+    box-shadow: inset 0 0 0 #{rem(2px)} var(--cell-active-border-color, var(--_ag-brand));
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -287,5 +296,11 @@ $accent: var(--cell-active-border-color, var(--_ag-brand));
 
     [part='expansion-toggle']:focus-visible {
         outline-color: currentcolor;
+    }
+
+    // Forced colors paints no box-shadow: the active panel's ring is an outline.
+    [part='detail-panel'][data-active] {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
     }
 }

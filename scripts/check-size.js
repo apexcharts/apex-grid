@@ -59,13 +59,23 @@ import { build } from 'esbuild';
  * `sort()`, with the header token wiring of the filter panel, focus rings
  * and row-number corner and the check of a replacing sort's expressions.
  * That took it 153 bytes over 170500; the new budget leaves 847.
+ *
+ * Core define (lit external), core define (lit bundled) and enterprise index
+ * entry were re-baselined at 74505, 90526 and 172033 bytes (2026-12-20) for
+ * the 5.3.1 keyboard model of pinned rows and detail panels: one row order
+ * through the bands and the body, the panel as a stop of its own (with Enter
+ * finding its first control through shadow roots), focus following a row
+ * that is pinned or unpinned, and the narrow-column header and progress
+ * fixes. About 1510 bytes external and 1200 bundled in core (from 72993 and
+ * 89323), 1360 in the index entry (from 170673). That took them 5, 26 and
+ * 533 bytes over; the new budgets leave 495, 474 and 467.
  */
 const BUDGETS = {
-  'core define (lit external)': 74_500,
-  'core define (lit bundled)': 90_500,
+  'core define (lit external)': 75_000,
+  'core define (lit bundled)': 91_000,
   'enterprise define entry': 151_000,
   'enterprise lazy chunks': 20_000,
-  'enterprise index entry': 171_500,
+  'enterprise index entry': 172_500,
   'core ignite-ui add-on': 3_500,
 };
 

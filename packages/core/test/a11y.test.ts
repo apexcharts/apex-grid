@@ -144,6 +144,19 @@ describe('Accessibility (WCAG 2.2 AA semantics)', () => {
       expect(header.getAttribute('aria-sort')).to.equal('descending');
     });
 
+    it('a column sorted through the API exposes aria-sort even when its header cannot sort', async () => {
+      // `importance` has no `sort`: no button, no aria-sort while unsorted.
+      const header = fx.headers.get('importance').element;
+      expect(header.hasAttribute('aria-sort')).to.equal(false);
+      await fx.sort({ key: 'importance', direction: 'descending' });
+      await fx.waitForUpdate();
+      expect(header.getAttribute('aria-sort')).to.equal('descending');
+      // The arrow it shows is decoration, the attribute carries the state.
+      expect(header.renderRoot.querySelector('button[part~="action"]')).to.be.null;
+      const arrow = header.renderRoot.querySelector('[part~="indicator"]');
+      expect(arrow?.getAttribute('aria-hidden')).to.equal('true');
+    });
+
     it('sort indicator is a real <button> with an aria-label', async () => {
       const button = fx.sortButtonFor('name');
       expect(button).to.not.be.null;
@@ -775,7 +788,12 @@ describe('ARIA structure', () => {
       expect(panel.getAttribute('aria-colindex')).to.equal('1');
       expect(panel.getAttribute('aria-colspan')).to.equal(fx.table().getAttribute('aria-colcount'));
       const region = panel.querySelector('[role="region"]')!;
-      expect(region.getAttribute('aria-label')).to.equal('Row detail');
+      // Named from a hidden label, so the focused panel, named from the
+      // region, is announced by its content rather than "Row detail".
+      const root = panel.getRootNode() as ShadowRoot;
+      const label = root.getElementById(region.getAttribute('aria-labelledby') ?? '');
+      expect(label?.textContent).to.equal('Row detail');
+      expect(panel.getAttribute('aria-labelledby')).to.equal(region.id);
       expect(region.textContent).to.contain('Details of A');
     });
   });

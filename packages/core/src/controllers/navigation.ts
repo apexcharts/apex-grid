@@ -5,6 +5,7 @@ import { SENTINEL_NODE } from '../internal/constants.js';
 import { GRID_BODY, GRID_CELL_TAG, GRID_ROW_TAG } from '../internal/tags.js';
 import type { ActiveNode, ColumnConfiguration, GridHost, Keys } from '../internal/types.js';
 import { getDisplayColumns, isRTL } from '../internal/utils.js';
+import type { StateController } from './state.js';
 
 /** Keys that move the active cell relative to where it is. */
 const RELATIVE_KEYS = new Set([
@@ -23,6 +24,71 @@ export function deepActiveElement(): Element | null {
   let el = document.activeElement;
   while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
   return el;
+}
+
+/** A pinned band: rows lifted out of the body into a sticky strip. */
+export type RowBand = 'top' | 'bottom';
+
+/**
+ * Builds an {@link ActiveNode}, leaving `band` and `detail` out unless set, so
+ * a body cell's node keeps the plain `{ column, row }` shape.
+ */
+export function activeNodeAt<T>(
+  column: Keys<T>,
+  row: number,
+  band?: RowBand,
+  detail = false
+): ActiveNode<T> {
+  const node: ActiveNode<T> = { column, row };
+  if (band) node.band = band;
+  if (detail) node.detail = true;
+  return node;
+}
+
+/** Whether `a` and `b` name the same position. */
+function sameNode<T>(a: ActiveNode<T>, b: ActiveNode<T>): boolean {
+  return (
+    a.row === b.row &&
+    a.column === b.column &&
+    a.band === b.band &&
+    Boolean(a.detail) === Boolean(b.detail)
+  );
+}
+
+/** Whether `el` is the container of a pinned band (of any grid). */
+function isBandContainer(el: Element): boolean {
+  return el.localName === 'div' && Boolean(el.part?.contains('pinned-rows'));
+}
+
+/** Elements the browser puts in the tab order by default, for Enter on a detail panel. */
+const TABBABLE =
+  'a[href], area[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), ' +
+  'select:not([disabled]), textarea:not([disabled]), [contenteditable=""], ' +
+  '[contenteditable="true"], [tabindex]:not([tabindex="-1"])';
+
+/**
+ * The first element inside `root` that Tab would reach, in the order the
+ * browser walks it: into open shadow roots (a nested grid, a control inside a
+ * web component) and through the elements slotted there. Hidden, inert and
+ * unrendered elements are skipped.
+ */
+function firstTabbable(root: Element): HTMLElement | null {
+  const visit = (el: Element): HTMLElement | null => {
+    if (el instanceof HTMLElement) {
+      if (el.hidden || el.inert) return null;
+      if (el.matches(TABBABLE) && (el.checkVisibility?.() ?? true)) return el;
+    }
+    if (el instanceof HTMLSlotElement) return walk(el.assignedElements({ flatten: true }));
+    return walk(el.shadowRoot ? el.shadowRoot.children : el.children);
+  };
+  const walk = (nodes: Iterable<Element>): HTMLElement | null => {
+    for (const el of nodes) {
+      const found = visit(el);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(root.children);
 }
 
 export class NavigationController<T extends object> implements ReactiveController {
@@ -53,8 +119,64 @@ export class NavigationController<T extends object> implements ReactiveControlle
 
   protected get nextNode() {
     return this._active === SENTINEL_NODE
-      ? ({ column: this.firstColumn, row: 0 } as ActiveNode<T>)
+      ? this.nodeAt(0, this.firstColumn)
       : ({ ...this._active } as ActiveNode<T>);
+  }
+
+  /**
+   * The record the active cell stood on at the last render, so the cursor can
+   * follow it when it is pinned or unpinned (see {@link hostUpdate}).
+   */
+  #activeRecord: T | null = null;
+
+  protected get state() {
+    // @ts-expect-error - protected member access
+    return this.host.stateController as StateController<T>;
+  }
+
+  /** The rows of each pinned band in display order (none while pinning is off). */
+  protected get bands(): { top: T[]; bottom: T[] } {
+    return this.state.rowPin.pinnedRows;
+  }
+
+  /**
+   * Every row the keyboard can reach, in the order they are shown and in
+   * `aria-rowindex` order: the top band, the body's page, the bottom band.
+   */
+  protected get rowCount(): number {
+    const { top, bottom } = this.bands;
+    return top.length + this.host.pageItems.length + bottom.length;
+  }
+
+  /** The position of `node`'s row in keyboard order (see {@link rowCount}). */
+  protected orderOf(node: ActiveNode<T>): number {
+    if (node.band === 'top') return node.row;
+    const top = this.bands.top.length;
+    if (node.band === 'bottom') return top + this.host.pageItems.length + node.row;
+    return top + node.row;
+  }
+
+  /** The node for the row at `order` in keyboard order (see {@link rowCount}). */
+  protected nodeAt(order: number, column: Keys<T>): ActiveNode<T> {
+    const top = this.bands.top.length;
+    if (order < top) return activeNodeAt(column, order, 'top');
+    const body = this.host.pageItems.length;
+    if (order < top + body) return activeNodeAt(column, order - top);
+    return activeNodeAt(column, order - top - body, 'bottom');
+  }
+
+  /** The record `node` stands on, or `undefined` when it names no row. */
+  public recordAt(node: ActiveNode<T>): T | undefined {
+    if (node === SENTINEL_NODE || node.row < 0) return undefined;
+    const rows = node.band ? this.bands[node.band] : this.host.pageItems;
+    return rows[node.row];
+  }
+
+  /** Whether the row at `node` shows an expanded detail panel. */
+  protected hasDetail(node: ActiveNode<T>): boolean {
+    const data = this.recordAt(node);
+    if (!data || typeof this.host.expansion?.detailTemplate !== 'function') return false;
+    return this.state.expansion.isExpanded(data) && !this.isPresentedRow(node);
   }
 
   protected get columns(): Array<{ key: Keys<T>; hidden?: boolean }> {
@@ -73,9 +195,9 @@ export class NavigationController<T extends object> implements ReactiveControlle
     return (first?.key ?? (this.host.columns[0]?.key as Keys<T>)) as Keys<T>;
   }
 
-  /** Whether there is any cell to move to: a body row and a visible column. */
+  /** Whether there is any cell to move to: a row (body or pinned) and a visible column. */
   protected get navigable(): boolean {
-    return this.host.pageItems.length > 0 && this.visibleColumns.length > 0;
+    return this.rowCount > 0 && this.visibleColumns.length > 0;
   }
 
   protected getPreviousColumn(key: Keys<T>): Keys<T> {
@@ -90,21 +212,34 @@ export class NavigationController<T extends object> implements ReactiveControlle
     return columns[Math.min(idx + 1, columns.length - 1)]?.key ?? key;
   }
 
-  /** The rendered body row at `index`, when the virtualizer has it in the DOM. */
-  protected findRow(index: number) {
-    return Array.from(this.virtualizer.querySelectorAll(GRID_ROW_TAG)).find(
+  /** The container of a pinned band in this grid's shadow root, when it renders. */
+  protected bandContainer(band: RowBand): HTMLElement | null {
+    const root = (this.host as unknown as HTMLElement).shadowRoot;
+    return root?.querySelector<HTMLElement>(`[part~="pinned-${band}"]`) ?? null;
+  }
+
+  /**
+   * The rendered row at `index`: a body row when the virtualizer has it in
+   * the DOM, or with `band` the row at that position in the pinned band.
+   */
+  protected findRow(index: number, band?: RowBand) {
+    const container = band ? this.bandContainer(band) : this.virtualizer;
+    if (!container) return undefined;
+    return Array.from(container.querySelectorAll(GRID_ROW_TAG)).find(
       (row) => (row as unknown as ApexGridRow<T>).index === index
     ) as unknown as ApexGridRow<T> | undefined;
   }
 
   /**
-   * The element that stands for `node` in the DOM: the cell, or for a row a
-   * feature module renders full width (a group header, a total row) the
-   * row's single focus target, whatever the column.
+   * The element that stands for `node` in the DOM: the cell, the row's
+   * detail panel for a node on it, or for a row a feature module renders full
+   * width (a group header, a total row) the row's single focus target,
+   * whatever the column.
    */
   protected findCell(node: ActiveNode<T>): HTMLElement | undefined {
-    const row = this.findRow(node.row);
+    const row = this.findRow(node.row, node.band);
     if (!row) return undefined;
+    if (node.detail) return row.detailPanel ?? undefined;
     return (
       row.presentedCell ??
       (row.cells.find((cell) => cell.column.key === node.column) as HTMLElement | undefined)
@@ -113,13 +248,62 @@ export class NavigationController<T extends object> implements ReactiveControlle
 
   protected scrollToCell(node: ActiveNode<T>) {
     const cell = this.findCell(node);
-    if (cell) {
-      revealWithin(this.host as unknown as HTMLElement, cell, {
-        block: 'nearest',
-        inline: 'nearest',
-        insets: this.scrollInsets(),
-      });
+    if (!cell) return;
+    if (node.band) {
+      this.#revealInline(cell);
+      return;
     }
+    revealWithin(this.host as unknown as HTMLElement, cell, {
+      block: 'nearest',
+      inline: 'nearest',
+      insets: this.scrollInsets(),
+    });
+  }
+
+  /**
+   * Scrolls a pinned band's cell into view sideways only. The bands are
+   * sticky, so they are always in view vertically, and a block scroll aimed
+   * at a sticky element would move the body for nothing. A cell in a pinned
+   * column sticks too and is left alone.
+   */
+  #revealInline(cell: HTMLElement): void {
+    const pinned = cell.getAttribute('data-pinned');
+    if (pinned === 'start' || pinned === 'end' || cell.part.contains('detail-panel')) return;
+    const host = this.host as unknown as HTMLElement;
+    const { left, right } = this.scrollInsets();
+    const box = host.getBoundingClientRect();
+    const start = box.left + host.clientLeft + left;
+    const end = box.left + host.clientLeft + host.clientWidth - right;
+    const rect = cell.getBoundingClientRect();
+    if (rect.left < start) {
+      host.scrollLeft -= start - rect.left;
+    } else if (rect.right > end) {
+      // A cell wider than the room left shows its start.
+      host.scrollLeft += Math.min(rect.right - end, rect.left - start);
+    }
+  }
+
+  /**
+   * Scrolls the row `node` moved to (from `from`, or entering the grid) into
+   * view. A body row scrolls clear of the sticky chrome, and a detail panel
+   * (its row is rendered, the cursor came from it or the row below) is
+   * revealed itself. A pinned band is always in view, so moving into one
+   * from elsewhere scrolls the body to the end next to it instead (its first
+   * row for the top band, its last for the bottom band), so what is shown
+   * follows the keyboard order. Moving within a band scrolls nothing.
+   */
+  protected scrollToNode(node: ActiveNode<T>, from?: ActiveNode<T>) {
+    if (node.band) {
+      if (from && from !== SENTINEL_NODE && from.band === node.band) return;
+      const rows = this.host.pageItems.length;
+      if (rows) this.scrollToRow(node.band === 'top' ? 0 : rows - 1);
+      return;
+    }
+    if (node.detail && this.findCell(node)) {
+      this.scrollToCell(node);
+      return;
+    }
+    this.scrollToRow(node.row);
   }
 
   /** Scrolls body row `index` into view, rendered or not. */
@@ -261,6 +445,7 @@ export class NavigationController<T extends object> implements ReactiveControlle
 
   public set active(node: ActiveNode<T>) {
     this._active = node;
+    this.#activeRecord = this.recordAt(node) ?? null;
     this.host.requestUpdate();
   }
 
@@ -419,7 +604,9 @@ export class NavigationController<T extends object> implements ReactiveControlle
           if (!at?.row) return;
           const active = this._active;
           const onActive =
-            at.row.index === active.row && (!at.cell || at.cell.column.key === active.column);
+            at.row.index === active.row &&
+            at.row.band === active.band &&
+            (!at.cell || at.cell.column.key === active.column);
           if (onActive || at.row.data === this.#focusedRecord) return;
         }
         await this.#restoreFocus();
@@ -457,7 +644,8 @@ export class NavigationController<T extends object> implements ReactiveControlle
       if (this.#lost()) (editor ?? cell).focus({ preventScroll: true });
       return;
     }
-    if (this._active !== SENTINEL_NODE && this.virtualizer.isRendered(this._active.row)) {
+    const active = this._active;
+    if (active !== SENTINEL_NODE && (active.band || this.virtualizer.isRendered(active.row))) {
       await this.#focusActive();
       return;
     }
@@ -532,16 +720,17 @@ export class NavigationController<T extends object> implements ReactiveControlle
   }
 
   /**
-   * Where `el` stands in this grid's body: the row and cell holding it, or
-   * neither for the body itself. `null` when it is not in this body, which
-   * includes a grid nested in one of its rows (its own body comes first on
-   * the way up).
+   * Where `el` stands in this grid's body or one of its pinned bands: the row
+   * and cell holding it, or neither for the body itself. `null` when it is
+   * not in them, which includes a grid nested in one of its rows (its own
+   * body or band comes first on the way up).
    */
   #locate(
     el: EventTarget | null
   ): { row?: ApexGridRow<T>; cell?: ApexGridRow<T>['cells'][number] } | null {
     const body = this.virtualizer as Element | null;
     if (!body) return null;
+    const root = (this.host as unknown as HTMLElement).shadowRoot;
     let row: ApexGridRow<T> | undefined;
     let cell: ApexGridRow<T>['cells'][number] | undefined;
     let node = el instanceof Node ? el : null;
@@ -550,6 +739,7 @@ export class NavigationController<T extends object> implements ReactiveControlle
       if (node instanceof Element) {
         const name = node.localName;
         if (name === GRID_BODY) return null;
+        if (isBandContainer(node)) return node.getRootNode() === root ? { row, cell } : null;
         if (!cell && name === GRID_CELL_TAG) cell = node as unknown as typeof cell;
         if (!row && name === GRID_ROW_TAG) row = node as unknown as ApexGridRow<T>;
       }
@@ -569,30 +759,125 @@ export class NavigationController<T extends object> implements ReactiveControlle
   public hostUpdate() {
     const node = this._active;
     if (node === SENTINEL_NODE) return;
-    const count = this.host.pageItems.length;
-    if (!count || !this.visibleColumns.length) {
+    if (!this.rowCount || !this.visibleColumns.length) {
       this._active = SENTINEL_NODE as ActiveNode<T>;
+      this.#activeRecord = null;
       return;
     }
-    // An open edit follows its record when a sort, filter or data change
-    // moves it (the editing controller updates its index after this render).
-    // The active cell on it goes along when the record stays in the rendered
-    // rows, so the keyboard carries on from the edited cell once the edit
-    // closes. A record moved out of view leaves the active cell in place,
-    // where the user is looking.
+    let next = this.#followPin(node) ?? this.#followEdit(node) ?? this.#clampRow(node);
+    const column = this.#nearestVisibleColumn(next.column);
+    // A detail panel that closed (or a row that no longer has one) leaves the
+    // cursor on the row's cell in the remembered column.
+    const detail = Boolean(next.detail) && this.hasDetail(next);
+    if (column !== next.column || detail !== Boolean(next.detail)) {
+      next = activeNodeAt(column, next.row, next.band, detail);
+    }
+    if (!sameNode(next, node)) {
+      // Moved under focus in a band or off a panel: the focused element may
+      // leave with the render (an unpinned row's band row, a closed panel, a
+      // hidden column's cell) or keep showing the old position. The body's
+      // own moves are the reconcile's (see reconcileFocus).
+      const banded = Boolean(node.band || next.band || node.detail);
+      if (banded && this.#focusedOn(node)) this.#followFocus(next);
+      this._active = next;
+    }
+    this.#activeRecord = this.recordAt(this._active) ?? null;
+  }
+
+  /**
+   * Whether real focus is on the element standing for `node` in this grid:
+   * the cell itself, a panel or a full-width row's focus target, not an
+   * editor or a control inside one.
+   */
+  #focusedOn(node: ActiveNode<T>): boolean {
+    if (!this.#ownsFocus) return false;
+    const focused = deepActiveElement();
+    return Boolean(focused) && focused === this.findCell(node);
+  }
+
+  /**
+   * After {@link hostUpdate} moved the active cell out from under focus, puts
+   * focus on the cell it moved to once the render has committed. A pinned
+   * band's rows are never recycled, so the body's reconcile
+   * ({@link reconcileFocus}) does not cover a move into, out of or within a
+   * band, and it runs only under `rowRecycling`; this covers those moves and
+   * a panel closing under focus, under either setting. A body row the cursor
+   * followed its record into is scrolled into view first. Yields when the
+   * cursor moved again, or focus went somewhere outside this grid in the
+   * meantime.
+   */
+  #followFocus(node: ActiveNode<T>): void {
+    void (async () => {
+      await this.host.updateComplete;
+      // A body row: the body renders its rows after the host, and until then
+      // a row element can still carry the index for its previous record.
+      if (!node.band) await this.virtualizer.rendered();
+      if (this._active !== node) return;
+      const focused = deepActiveElement();
+      const lost = !focused || focused === document.body;
+      if (!lost && (!focused || !this.#locate(focused))) return;
+      if (focused === this.findCell(node)) return;
+      const reveal = !node.band && !this.virtualizer.isRendered(node.row);
+      if (reveal) this.scrollToRow(node.row);
+      await this.#focusActive(reveal);
+    })();
+  }
+
+  /**
+   * The active record was pinned, unpinned or moved to the other band since
+   * the last render: the cursor goes with it, so the keyboard carries on from
+   * the row the user acted on. A body cursor follows only its own record
+   * into a band; otherwise the body keeps its positional cursor (a sort
+   * leaves it on the same view index). `null` when there is nothing to
+   * follow.
+   */
+  #followPin(node: ActiveNode<T>): ActiveNode<T> | null {
+    const record = this.#activeRecord;
+    if (!record || this.recordAt(node) === record) return null;
+    const band = this.state.rowPin.pinnedPosition(record) ?? undefined;
+    if (band) {
+      const row = this.bands[band].indexOf(record);
+      return row < 0 ? null : activeNodeAt(node.column, row, band, node.detail);
+    }
+    if (!node.band) return null;
+    const row = this.host.pageItems.indexOf(record);
+    return row < 0 ? null : activeNodeAt(node.column, row, undefined, node.detail);
+  }
+
+  /**
+   * An open edit follows its record when a sort, filter or data change moves
+   * it (the editing controller updates its index after this render). The
+   * active cell on it goes along when the record stays in the rendered rows,
+   * so the keyboard carries on from the edited cell once the edit closes. A
+   * record moved out of view leaves the active cell in place, where the user
+   * is looking. Body rows only: a pinned row keeps its place in its band.
+   */
+  #followEdit(node: ActiveNode<T>): ActiveNode<T> | null {
     const edit = this.editing?.activeCell;
-    if (edit && node.row === edit.rowIndex && node.column === edit.columnKey) {
-      const index = this.host.pageItems.indexOf(edit.data);
-      if (index >= 0 && index !== edit.rowIndex && this.virtualizer.isRendered(index)) {
-        this._active = { column: node.column, row: index } as ActiveNode<T>;
-        return;
-      }
+    if (node.band || node.detail || !edit) return null;
+    if (node.row !== edit.rowIndex || node.column !== edit.columnKey) return null;
+    const index = this.host.pageItems.indexOf(edit.data);
+    if (index >= 0 && index !== edit.rowIndex && this.virtualizer.isRendered(index)) {
+      return activeNodeAt(node.column, index);
     }
-    const row = Math.min(node.row, count - 1);
-    const column = this.#nearestVisibleColumn(node.column);
-    if (row !== node.row || column !== node.column) {
-      this._active = { column, row } as ActiveNode<T>;
-    }
+    return null;
+  }
+
+  /**
+   * Keeps `node` on a row that exists: the last row of its band or of the
+   * body, or, when that part is now empty, the nearest row in keyboard order
+   * (the first row after an emptied top band, the last one before an emptied
+   * bottom band or body).
+   */
+  #clampRow(node: ActiveNode<T>): ActiveNode<T> {
+    const rows = node.band ? this.bands[node.band].length : this.host.pageItems.length;
+    if (node.row < rows) return node;
+    if (rows > 0) return activeNodeAt(node.column, rows - 1, node.band, node.detail);
+    if (node.band === 'top') return this.nodeAt(0, node.column);
+    if (node.band === 'bottom') return this.nodeAt(this.rowCount - 1, node.column);
+    // An empty body: the last top-pinned row, else the first bottom-pinned one.
+    const top = this.bands.top.length;
+    return this.nodeAt(top > 0 ? top - 1 : 0, node.column);
   }
 
   /** `key` when it is visible, else the closest visible column in display order. */
@@ -609,42 +894,48 @@ export class NavigationController<T extends object> implements ReactiveControlle
     return this.firstColumn;
   }
 
-  /** The active row is one a feature module renders full width (no cells). */
-  protected isPresentedRow(index: number): boolean {
-    const data = this.host.pageItems[index];
+  /** The row at `node` is one a feature module renders full width (no cells). */
+  protected isPresentedRow(node: ActiveNode<T>): boolean {
+    const data = this.recordAt(node);
     if (!data) return false;
-    // @ts-expect-error - protected member access
-    const state = this.host.stateController as {
-      presentRow(row: T, ctx: { columns: ColumnConfiguration<T>[]; rowIndex: number }): unknown;
-    };
-    return state.presentRow(data, { columns: this.host.columns, rowIndex: index }) !== null;
+    return this.state.presentRow(data, { columns: this.host.columns, rowIndex: node.row }) !== null;
   }
 
-  /** Home moves to the first cell in the row (ARIA grid pattern). */
+  /**
+   * Home moves to the first cell in the row (ARIA grid pattern). On a detail
+   * panel, which spans the row, Home, End and the inline arrows do nothing.
+   */
   protected home() {
+    if (this._active.detail) return;
     this.active = Object.assign(this.nextNode, { column: this.firstColumn });
     this.scrollToCell(this.active);
   }
 
   /** End moves to the last cell in the row (ARIA grid pattern). */
   protected end() {
+    if (this._active.detail) return;
     const last = this.visibleColumns.at(-1)?.key ?? this.firstColumn;
     this.active = Object.assign(this.nextNode, { column: last });
     this.scrollToCell(this.active);
   }
 
-  /** Ctrl/Cmd+Home moves to the first cell of the grid. */
+  /**
+   * Ctrl/Cmd+Home moves to the first cell of the grid: the first top-pinned
+   * row when there is one, else the first body row.
+   */
   protected ctrlHome() {
-    this.active = { column: this.firstColumn, row: 0 } as ActiveNode<T>;
-    this.scrollToRow(0);
+    this.active = this.nodeAt(0, this.firstColumn);
+    this.scrollToNode(this.active);
   }
 
-  /** Ctrl/Cmd+End moves to the last cell of the grid. */
+  /**
+   * Ctrl/Cmd+End moves to the last cell of the grid: the last bottom-pinned
+   * row when there is one, else the last body row.
+   */
   protected ctrlEnd() {
-    const row = this.host.pageItems.length - 1;
     const last = this.visibleColumns.at(-1)?.key ?? this.firstColumn;
-    this.active = { column: last, row } as ActiveNode<T>;
-    this.scrollToRow(row);
+    this.active = this.nodeAt(this.rowCount - 1, last);
+    this.scrollToNode(this.active);
   }
 
   /**
@@ -666,40 +957,74 @@ export class NavigationController<T extends object> implements ReactiveControlle
     return Math.max(1, Math.floor(viewport / rowHeight) - 1);
   }
 
+  /**
+   * Page Up / Page Down move by {@link pageStep} rows in keyboard order (the
+   * top band, the body, the bottom band), stopping at the first or last row.
+   */
+  #pageBy(step: number) {
+    const node = this.nextNode;
+    const from = this.orderOf(node);
+    const to = Math.min(this.rowCount - 1, Math.max(0, from + step));
+    this.active = to === from ? node : this.nodeAt(to, node.column);
+    this.scrollToNode(this.active, node);
+  }
+
   protected pageUp() {
-    const next = this.nextNode;
-    this.active = Object.assign(next, { row: Math.max(0, next.row - this.pageStep()) });
-    this.scrollToRow(this.active.row);
+    this.#pageBy(-this.pageStep());
   }
 
   protected pageDown() {
-    const next = this.nextNode;
-    this.active = Object.assign(next, {
-      row: Math.min(this.host.pageItems.length - 1, next.row + this.pageStep()),
-    });
-    this.scrollToRow(this.active.row);
+    this.#pageBy(this.pageStep());
   }
 
+  /**
+   * ArrowDown moves to the row below in keyboard order: from the last
+   * top-pinned row into the body, from the last body row into the bottom
+   * band. An expanded row's detail panel is a stop of its own between the
+   * row and the next one.
+   */
   protected arrowDown() {
-    const next = this.nextNode;
-    this.active = Object.assign(next, {
-      row: Math.min(next.row + 1, this.host.pageItems.length - 1),
-    });
-    this.scrollToRow(next.row);
+    const node = this.nextNode;
+    let next = node;
+    if (!node.detail && this.hasDetail(node)) {
+      next = activeNodeAt(node.column, node.row, node.band, true);
+    } else {
+      const order = this.orderOf(node);
+      if (order < this.rowCount - 1) next = this.nodeAt(order + 1, node.column);
+    }
+    this.active = next;
+    this.scrollToNode(next, node);
   }
 
+  /**
+   * ArrowUp moves to the row above in keyboard order, the mirror of
+   * {@link arrowDown}: from a detail panel to its row, and from a row to the
+   * detail panel of the row above when that one is expanded.
+   */
   protected arrowUp() {
-    const next = this.nextNode;
-    this.active = Object.assign(next, { row: Math.max(0, next.row - 1) });
-    this.scrollToRow(next.row);
+    const node = this.nextNode;
+    let next = node;
+    if (node.detail) {
+      next = activeNodeAt(node.column, node.row, node.band);
+    } else {
+      const order = this.orderOf(node);
+      if (order > 0) {
+        const above = this.nodeAt(order - 1, node.column);
+        next = this.hasDetail(above)
+          ? activeNodeAt(above.column, above.row, above.band, true)
+          : above;
+      }
+    }
+    this.active = next;
+    this.scrollToNode(next, node);
   }
 
   protected arrowLeft() {
-    this.#moveInline('ArrowLeft');
+    if (!this._active.detail) this.#moveInline('ArrowLeft');
   }
 
   protected arrowRight() {
-    this.#moveInline('ArrowRight');
+    if (!this._active.detail) this.#moveInline('ArrowRight');
   }
 
   /**
@@ -722,9 +1047,10 @@ export class NavigationController<T extends object> implements ReactiveControlle
   protected toggleSelection() {
     // Space on the focused grid toggles selection of the active row.
     // No-op when selection is disabled, there's no active row, or the row is
-    // module-rendered (a group header or total row is not a data row).
-    const data = this.host.pageItems[this._active.row] as T | undefined;
-    if (!data || this.isPresentedRow(this._active.row)) return;
+    // module-rendered (a group header or total row is not a data row). A
+    // pinned row toggles its own record.
+    const data = this.recordAt(this._active);
+    if (!data || this.isPresentedRow(this._active)) return;
     void this.host.toggleRowSelection(data);
   }
 
@@ -782,24 +1108,50 @@ export class NavigationController<T extends object> implements ReactiveControlle
           enabled: boolean;
           isEditable(column: ColumnConfiguration<T>): boolean;
           editCell(rowIndex: number, columnKey: Keys<T>): Promise<boolean>;
+          editRecord(data: T, columnKey: Keys<T>): Promise<boolean>;
         }
       | undefined;
   }
 
   /**
    * Enter / F2 on the active cell opens its editor (the keyboard path into
-   * edit mode). Returns `true` when the event was consumed.
+   * edit mode). On a detail panel they move focus to the first control in it
+   * (Tab reaches the same control, and Shift+Tab from it comes back to the
+   * panel). Returns `true` when the event was consumed.
    */
   protected handleEditKey(event: KeyboardEvent): boolean {
     if (event.key !== 'Enter' && event.key !== 'F2') return false;
     if (event.ctrlKey || event.metaKey || event.altKey) return false;
-    if (this._active === SENTINEL_NODE || this.isPresentedRow(this._active.row)) return false;
+    const node = this._active;
+    if (node === SENTINEL_NODE) return false;
+    if (node.detail) return this.#enterDetail(event, node);
+    if (this.isPresentedRow(node)) return false;
     const editing = this.editing;
     if (!editing?.enabled) return false;
-    const column = this.host.getColumn(this.active.column);
+    const column = this.host.getColumn(node.column);
     if (!column || !editing.isEditable(column)) return false;
     event.preventDefault();
-    void editing.editCell(this.active.row, this.active.column);
+    if (node.band) {
+      // By record: a pinned row's band-local index names no body row.
+      const data = this.recordAt(node);
+      if (data) void editing.editRecord(data, node.column);
+    } else {
+      void editing.editCell(node.row, node.column);
+    }
+    return true;
+  }
+
+  /**
+   * Focuses the first control inside the detail panel at `node`, if it has
+   * one: the element Tab would reach first, found through open shadow roots
+   * (a nested grid, a control inside a web component).
+   */
+  #enterDetail(event: KeyboardEvent, node: ActiveNode<T>): boolean {
+    const panel = this.findCell(node);
+    const target = panel ? firstTabbable(panel) : null;
+    if (!target) return false;
+    event.preventDefault();
+    target.focus();
     return true;
   }
 
@@ -859,9 +1211,18 @@ export class NavigationController<T extends object> implements ReactiveControlle
       }
     }
 
-    if (event.key === ' ' && this.active.row >= 0 && !this.isPresentedRow(this.active.row)) {
+    // Pinned rows are not reorder sources (their grip is hidden too), and a
+    // detail panel is not a row to grab: Space falls through to selection.
+    const node = this._active;
+    if (
+      event.key === ' ' &&
+      node.row >= 0 &&
+      !node.band &&
+      !node.detail &&
+      !this.isPresentedRow(node)
+    ) {
       event.preventDefault();
-      return reorder.grab(this.active.row);
+      return reorder.grab(node.row);
     }
     return false;
   }
@@ -926,14 +1287,15 @@ export class NavigationController<T extends object> implements ReactiveControlle
       if (!this.navigable) return;
       // Entering the body with the keyboard (Tab lands on the scroll
       // container, no cell active yet): an arrow, Home or Page Up activates
-      // the first cell instead of moving past it. End and Page Down still
-      // move, starting from that first cell.
+      // the first cell (of the first top-pinned row when there is one)
+      // instead of moving past it. End and Page Down still move, starting
+      // from that first cell.
       if (this._active === SENTINEL_NODE) {
         // Through the setter: the render it requests moves the tab stop
         // from the body to the cell.
-        this.active = { column: this.firstColumn, row: 0 } as ActiveNode<T>;
+        this.active = this.nodeAt(0, this.firstColumn);
         if (event.key !== 'End' && event.key !== 'PageDown') {
-          this.scrollToRow(0);
+          this.scrollToNode(this.active);
           this.focusActiveCell(true);
           return;
         }

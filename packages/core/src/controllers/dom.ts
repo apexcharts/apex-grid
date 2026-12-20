@@ -1,8 +1,7 @@
 import type { RenderItemFunction } from '@lit-labs/virtualizer/virtualize.js';
 import { html, type ReactiveController } from 'lit';
 import { type StyleInfo, styleMap } from 'lit/directives/style-map.js';
-import { SENTINEL_NODE } from '../internal/constants.js';
-import type { ActiveNode, ColumnConfiguration, GridHost, Keys } from '../internal/types.js';
+import type { ColumnConfiguration, GridHost, Keys } from '../internal/types.js';
 import {
   applyColumnWidths,
   type ChromeTrack,
@@ -108,20 +107,26 @@ export class GridDOMController<T extends object> implements ReactiveController {
   /**
    * Renders a single pinned row for a sticky band. Reuses {@link ApexGridRow}
    * so selection / expansion / decoration / editing all work by data
-   * reference, but pins a sentinel {@link ActiveNode} (pinned rows are
-   * presentation, selection and pointer-edit surfaces in v1, never the
-   * keyboard-active cell).
+   * reference. The row takes part in keyboard navigation like a body row:
+   * the active node names it by its `band` and its position there.
    *
-   * @param localIndex - position within the band (drives the active sentinel id).
+   * @param band - the band the row renders in.
+   * @param localIndex - position within the band.
    * @param ariaRowOffset - so `aria-rowindex` continues the unified sequence.
    */
-  public pinnedRowRenderer(data: T, localIndex: number, ariaRowOffset: number) {
+  public pinnedRowRenderer(
+    data: T,
+    band: 'top' | 'bottom',
+    localIndex: number,
+    ariaRowOffset: number
+  ) {
     return html`
       <apex-grid-row
         part="row pinned-row"
-        style=${styleMap(this.columnSizes)}
+        style=${styleMap({ ...this.columnSizes, ...this.getActiveRowStyles(localIndex, band) })}
         .index=${localIndex}
-        .activeNode=${SENTINEL_NODE as ActiveNode<T>}
+        .band=${band}
+        .activeNode=${this.state.active}
         .data=${data}
         .columns=${this.displayColumns}
         .pinOffsets=${this.pinOffsets}
@@ -224,9 +229,10 @@ export class GridDOMController<T extends object> implements ReactiveController {
     }
   }
 
-  public getActiveRowStyles(index: number): StyleInfo {
-    const { row } = this.state.active;
-    return row === index ? { 'z-index': '3' } : {};
+  /** Lifts the active row (body, or `band`'s) so its cell ring paints over its neighbours. */
+  public getActiveRowStyles(index: number, band?: 'top' | 'bottom'): StyleInfo {
+    const { row, band: activeBand } = this.state.active;
+    return row === index && activeBand === band ? { 'z-index': '3' } : {};
   }
 
   /**

@@ -4,6 +4,71 @@ All notable changes to the `apex-grid` (community) package are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased] (5.3.1)
+
+### Fixed
+- Pinned rows can be reached with the keyboard. Before, arrow keys,
+  Ctrl/Cmd+Home and Ctrl/Cmd+End stopped at the edge of the body, so a row
+  pinned with `pinRow()` could not be reached at all, and clicking a pinned
+  cell focused it without making it active (no ring, and the arrows did
+  nothing from there). Rows now run in the order they are shown and in
+  `aria-rowindex` order: the top band, the body, the bottom band. ArrowUp
+  from the first body row moves into the top band, ArrowDown from the last
+  body row (of the page, with pagination) into the bottom band, Page Up and
+  Page Down run through the bands, and Ctrl/Cmd+Home and Ctrl/Cmd+End land
+  on the first and last pinned rows when there are any. A pinned cell takes
+  the tab stop, `aria-current` and the ring like a body cell, Space selects
+  its row and Enter or F2 edits it. The active cell follows its row when the
+  row is pinned or unpinned, and focus goes with it, also when the band it
+  was in is emptied or the active column is hidden. When another row of
+  the band is unpinned, focus stays on the record it was on. A grid whose
+  rows are all pinned can still be navigated. Pinned rows still cannot be
+  grabbed for a keyboard reorder. With `apex-grid-enterprise`, update it to
+  the release made with this one (see its changelog): an older one reads a
+  pinned row's position as a body row's, so Shift+Arrow on a pinned cell
+  would start a range on body rows.
+- An expanded row's detail panel can be reached with the keyboard, in the
+  body and in a pinned band. It is a stop of its own: ArrowDown from the row
+  lands on the panel and the next ArrowDown on the row below (ArrowUp
+  mirrors it), and Left, Right, Home and End do nothing there. Focused, the
+  panel is announced by its content. Enter or F2 moves to the first control
+  in the panel, the one Tab reaches first (inside a nested grid or a web
+  component too), and Shift+Tab from it comes back. A click in the panel
+  leaves the active cell where it was, so the panel's content is not
+  rendered again under the pointer; a key pressed with focus on the panel
+  starts from it. Before, ArrowDown skipped the panel, so a panel with no
+  control of its own (a note, a summary) could not be reached without a
+  screen reader's reading mode. Focus also returns to the row when its
+  panel closes under it.
+- The active cell's ring is 2px instead of 1px, like the grid's other focus
+  rings, so it meets WCAG 2.4.13 (Focus Appearance) and is easier to find.
+  `--cell-active-border-color` still sets its colour.
+- The focus rings of the expansion toggle, the tree toggle, the selection
+  checkbox, the header's expand-all toggle and the paginator's buttons and
+  page-size menu are drawn in the solid brand colour (the header's in
+  `--ag-header-text-active` when it is set). They were half transparent,
+  about 2:1 against the row with the default brand, under the 3:1 WCAG 1.4.11
+  asks of a focus indicator.
+- The arrow on a column sorted with `sort()` or `sortExpressions` whose
+  header cannot sort (no `sort` on the column) takes only its own width and
+  a 4px gap after the label. It used to sit in the 16px box of the sort
+  button, with its pointer cursor and hover chip, though it is not a button,
+  so a narrow column lost 9px of its label to empty space: "Per sq mi" in a
+  96px column with 8px padding was cut off. The arrow keeps the `action`
+  part and gains an `indicator` part. A multi-sort number sits just past the
+  arrow, raised, and takes none of the label's room. Sortable columns keep
+  their 16px button as before.
+- A column sorted that way now carries `aria-sort` (`ascending` or
+  `descending`), so assistive technology hears that the rows are sorted by
+  it, and its label takes the sorted colour (`--ag-header-text-active`) to
+  match the arrow. Before, only sortable columns carried `aria-sort`. A
+  column that is neither sortable nor sorted still carries none.
+- The track of a `type: 'progress'` cell shrinks, down to nothing, before
+  the cell overflows. It had a fixed 40px floor, so in a column narrower
+  than the floor, the 8px gap and the label's least width
+  (`--ag-progress-label-min-w`) the label ran past the cell, and in the last
+  column past the grid's edge, scrolling the grid sideways by a few pixels.
+
 ## [5.3.0] - 2026-12-04
 
 Header text tokens for a dark header on a light body, progress columns with

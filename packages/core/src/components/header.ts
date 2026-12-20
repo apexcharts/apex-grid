@@ -409,14 +409,16 @@ export default class ApexGridHeader<T extends object> extends LitElement {
     if (this.colindex > 0) {
       this.setAttribute('aria-colindex', String(this.colindex));
     }
-    // aria-sort communicates current sort direction for this column to AT.
-    if (this.isSortable) {
-      const sort = this.state?.sorting.state.get(this.column.key);
-      const dir = sort?.direction;
-      this.setAttribute(
-        'aria-sort',
-        dir === 'ascending' ? 'ascending' : dir === 'descending' ? 'descending' : 'none'
-      );
+    // aria-sort communicates current sort direction for this column to AT. A
+    // column sorted through the API (`sort()`, `sortExpressions`) is sorted
+    // whether or not its header can change the sort, so it carries its
+    // direction too, matching the arrow it shows. `none` is kept for sortable
+    // columns that are not sorted.
+    const dir = this.state?.sorting.state.get(this.column.key)?.direction;
+    if (dir === 'ascending' || dir === 'descending') {
+      this.setAttribute('aria-sort', dir);
+    } else if (this.isSortable) {
+      this.setAttribute('aria-sort', 'none');
     } else {
       this.removeAttribute('aria-sort');
     }
@@ -478,8 +480,13 @@ export default class ApexGridHeader<T extends object> extends LitElement {
           >
             ${renderSortArrows()}
           </button>`
-        : html`<span
-            part=${partNameMap({ action: true, sorted: !!state?.direction })}
+        : // A column sorted through the API whose header cannot change the
+          // sort: a plain indicator, not a control. It keeps the `action`
+          // part so existing `::part(action)` styling still matches, and adds
+          // `indicator` so it drops the button's 16px box and pointer target
+          // and takes only the arrow's width beside the label.
+          html`<span
+            part=${partNameMap({ action: true, indicator: true, sorted: !!state?.direction })}
             data-sort-active=${direction}
             data-sort-index=${attr === nothing ? '' : (attr as number)}
             aria-hidden="true"

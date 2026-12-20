@@ -209,11 +209,33 @@ export default class ApexGridRow<T extends object> extends LitElement {
   @property({ attribute: false })
   public state!: StateController<T>;
 
+  /**
+   * The row's detail panel (an expanded master-detail row), or `null`. A
+   * keyboard stop of its own, between the row's cells and the next row.
+   */
+  public get detailPanel(): HTMLElement | null {
+    return this.renderRoot?.querySelector<HTMLElement>('[part="detail-panel"]') ?? null;
+  }
+
   @property({ attribute: false })
   public activeNode!: ActiveNode<T>;
 
   @property({ attribute: false, type: Number })
   public index = -1;
+
+  /**
+   * The pinned band this row renders in, or `undefined` for a body row. With
+   * a band, {@link index} is the row's position within it, and the active
+   * node names the row by both.
+   */
+  @property({ attribute: false })
+  public band?: 'top' | 'bottom';
+
+  /** Whether the active node names this row (its cells or its detail panel). */
+  get #holdsActive(): boolean {
+    const node = this.activeNode;
+    return Boolean(node) && node.row === this.index && node.band === this.band;
+  }
 
   /** Reflects current selection state so SCSS can highlight the row. */
   @property({ type: Boolean, reflect: true })
@@ -603,13 +625,26 @@ export default class ApexGridRow<T extends object> extends LitElement {
     } else {
       detail = keyed(this.data, content);
     }
+    // A keyboard stop like a cell (roving tabindex): ArrowDown from the row
+    // lands here, so a panel with no control of its own is reachable too.
+    const active = this.#holdsActive && Boolean(this.activeNode.detail);
+    // Focused, the panel is announced by its content, as a cell is. A name
+    // from content would take the region's own name instead ("Row detail"),
+    // so the panel names itself from the region, and the region is named
+    // from a hidden label: a node referenced that way contributes its
+    // content, not its name. IDs are this row's own (its shadow root).
     return html`<div
       part="detail-panel"
       role="gridcell"
       aria-colindex="1"
       aria-colspan=${this.state.colCount}
+      aria-labelledby="detail-region"
+      tabindex=${active ? 0 : -1}
+      aria-current=${active ? 'true' : nothing}
+      ?data-active=${active}
     >
-      <div role="region" aria-label=${this.state.localize('row.detail')}>${detail}</div>
+      <span id="detail-label" hidden>${this.state.localize('row.detail')}</span>
+      <div id="detail-region" role="region" aria-labelledby="detail-label">${detail}</div>
     </div>`;
   }
 
@@ -717,7 +752,7 @@ export default class ApexGridRow<T extends object> extends LitElement {
         role="gridcell"
         aria-colindex="1"
         aria-colspan=${Math.max(1, this.state.colCount)}
-        tabindex=${this.activeNode?.row === this.index ? 0 : -1}
+        tabindex=${this.#holdsActive ? 0 : -1}
         data-presented-cell
         style="grid-column: 1 / -1"
       >
@@ -731,7 +766,9 @@ export default class ApexGridRow<T extends object> extends LitElement {
     // nothing until the real item arrives, rather than dereferencing undefined.
     if (this.data == null) return nothing;
 
-    const { column: key, row: index } = this.activeNode;
+    // The cell in the active column is active unless the cursor is on the
+    // row's detail panel (it keeps the column for when it moves off).
+    const key = this.#holdsActive && !this.activeNode.detail ? this.activeNode.column : undefined;
 
     // Track aria-colindex (1-based) across the auto chrome columns and the
     // data columns. Selection comes first, then expansion, then data.
@@ -764,7 +801,7 @@ export default class ApexGridRow<T extends object> extends LitElement {
             data-pin-edge=${edge ?? 'none'}
             data-cell-type=${column.type ?? 'string'}
             style=${pinStyle}
-            .active=${key === column.key && index === this.index}
+            .active=${key === column.key}
             .editing=${editing}
             .column=${column}
             .row=${this as ApexGridRow<T>}

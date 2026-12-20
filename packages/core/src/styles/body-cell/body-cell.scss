@@ -4,7 +4,11 @@
 
 // Resolution chain: consumer semantic var → `--ag-*` premium default.
 $cell-active-border-color: var(--cell-active-border-color, var(--_ag-brand));
-$inset-shadow-width: 1px;
+
+// 2px, like every other focus ring in the grid: a 1px hairline is hard to
+// find, and the ring is the keyboard user's only cursor (WCAG 2.4.13 asks
+// for a 2px perimeter).
+$inset-shadow-width: #{rem(2px)};
 
 // Anchor the editor accent to the active-cell color so the caret, focus
 // outline, and highlighted option all match the cell's active outline.
@@ -310,8 +314,10 @@ $star-size: #{rem(14px)};
         color: var(--_ag-brand-strong);
     }
 
+    // Solid brand: a half-transparent ring falls under the 3:1 a focus
+    // indicator needs against the row (WCAG 1.4.11).
     &:focus-visible {
-        outline: #{rem(2px)} solid color-mix(in srgb, var(--_ag-brand) 50%, transparent);
+        outline: #{rem(2px)} solid var(--_ag-brand);
         outline-offset: #{rem(1px)};
     }
 }
@@ -545,9 +551,8 @@ $invalid-color: var(--_ag-risk, #ef4444);
 // the cell box, matching the `inset` shadows.
 // ─────────────────────────────────────────────────────────────────────────
 @media (forced-colors: active) {
-    // 2px rather than the 1px the shadow uses: an outline is not part of the
-    // layout, so widening the keyboard indicator here costs nothing and a 1px
-    // system-coloured hairline is genuinely hard to find (WCAG 2.4.11).
+    // 2px, the width of the shadow it replaces: a 1px system-coloured
+    // hairline is genuinely hard to find (WCAG 2.4.11).
     :host([active]) {
         outline: #{rem(2px)} solid Highlight;
         outline-offset: #{rem(-2px)};

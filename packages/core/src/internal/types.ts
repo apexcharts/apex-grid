@@ -649,9 +649,18 @@ export type Validator<T extends object, K extends Keys<T> = Keys<T>> = (
   context: ValidatorContext<T, K>
 ) => string | null;
 
+/**
+ * Where the keyboard cursor is. `row` is a view index into
+ * {@link ApexGrid.pageItems} for a body row. A row in a pinned band sets
+ * `band`, and `row` is then its position within that band. `detail` is set
+ * when the cursor is on the row's expanded detail panel rather than one of
+ * its cells (`column` is kept, so moving off the panel lands back on it).
+ */
 export interface ActiveNode<T> {
   column: Keys<T>;
   row: number;
+  band?: 'top' | 'bottom';
+  detail?: boolean;
 }
 
 /**

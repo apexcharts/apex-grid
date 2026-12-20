@@ -48,8 +48,10 @@
         background-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Crect x='3.5' y='6.2' width='7' height='1.6' rx='0.8' fill='%23ffffff'/%3E%3C/svg%3E");
     }
 
+    // Solid brand: a half-transparent ring falls under the 3:1 a focus
+    // indicator needs against the row (WCAG 1.4.11).
     &:focus-visible {
-        outline: 2px solid color-mix(in srgb, var(--_ag-brand) 50%, transparent);
+        outline: 2px solid var(--_ag-brand);
         outline-offset: 2px;
     }
 

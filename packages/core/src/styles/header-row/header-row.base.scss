@@ -102,8 +102,10 @@ $accent: var(--cell-active-border-color, var(--_ag-brand));
         color: var(--_ag-header-text-active, var(--_ag-brand-strong));
     }
 
+    // Solid, like the header cells' rings: a half-transparent ring falls
+    // under the 3:1 a focus indicator needs against the header (WCAG 1.4.11).
     &:focus-visible {
-        outline: 2px solid color-mix(in srgb, var(--_ag-header-text-active, var(--_ag-brand)) 50%, transparent);
+        outline: 2px solid var(--_ag-header-text-active, var(--_ag-brand));
         outline-offset: 2px;
     }
 }

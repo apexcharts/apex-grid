@@ -234,6 +234,30 @@ $header-separator-color: var(--header-separator-color, var(--_ag-header-separato
     }
 }
 
+// The sort arrow of a column sorted through the API whose header cannot change
+// the sort. It is not a control, so it takes no 16px box, no pointer target and
+// no hover chip: only the arrow's own width, set 4px off the label (about the
+// space the button's box leaves around the same glyph). A fixed box here took
+// 9px from the label that nothing used, enough to truncate a short header in a
+// narrow column.
+[part~='indicator'] {
+    inline-size: auto;
+    margin-inline-start: rem(4px);
+    cursor: default;
+
+    &::before {
+        content: none;
+    }
+
+    // Multi-sort order badge: just past the arrow's inline end, raised like the
+    // button's badge. Out of the flow, so a sort number costs the label no
+    // width: it sits in the space after the arrow (the header's padding, or
+    // the gap before the next action), not over the arrow.
+    &[data-sort-index]:not([data-sort-index=''])::after {
+        inset-inline: calc(100% + #{rem(1px)}) auto;
+    }
+}
+
 // Stacked sort chevrons (Lucide ChevronsUpDown, stroke-based). Both dim at
 // rest; hover lifts the inactive one; the active direction gets full-opacity
 // brand color. The SVG carries its own width/height so no override needed.
