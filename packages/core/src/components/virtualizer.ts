@@ -1,6 +1,14 @@
-import { LitVirtualizer } from '@lit-labs/virtualizer/LitVirtualizer.js';
-import { html, type PropertyValues } from 'lit';
+import {
+  defaultKeyFunction,
+  defaultRenderItem,
+  type RenderItemFunction,
+  type VirtualizeDirectiveConfig,
+  type VirtualizerHostElement,
+  virtualizerRef,
+} from '@lit-labs/virtualizer/virtualize.js';
+import { html, LitElement, type PropertyValues } from 'lit';
 import { property } from 'lit/decorators.js';
+import type { KeyFn } from 'lit/directives/repeat.js';
 import { registerComponent } from '../internal/register.js';
 import { GRID_BODY } from '../internal/tags.js';
 import { type RowMode, virtualizedRows, virtualizeRows } from './virtualize-rows.js';
@@ -101,7 +109,20 @@ export function revealWithin(
   if (style) style.scrollPadding = previous;
 }
 
-export default class ApexVirtualizer extends LitVirtualizer {
+/**
+ * The grid body: upstream's `LitVirtualizer` element, rebuilt on `LitElement`
+ * with the same five properties.
+ *
+ * It does not extend `LitVirtualizer` because that class reaches its
+ * virtualizer through its own import of `virtualizerRef`, while the rows
+ * directive this element renders comes from `virtualize.js`. A CDN that
+ * bundles each package entry point on its own (jsDelivr's `/+esm`, which
+ * `esm.run` serves) gives the two entry points separate copies of the symbol,
+ * so `element()` and `layoutComplete` found nothing on this element and every
+ * keyboard move to an unrendered row was dropped. Importing everything from
+ * `virtualize.js` leaves one copy whatever the bundling.
+ */
+export default class ApexVirtualizer extends LitElement {
   /**
    * Row keying every body built afterwards starts with. Anything other than
    * `'spike'` leaves upstream's item key untouched.
@@ -109,6 +130,22 @@ export default class ApexVirtualizer extends LitVirtualizer {
    * @internal Benchmark-only, for its spike reference mode. Not public API.
    */
   public static rowKeying: RowKeying = 'item';
+
+  /** The records to render, one row each. */
+  @property({ attribute: false })
+  public items: unknown[] = [];
+
+  /** Renders the row for one record. */
+  @property({ attribute: false })
+  public renderItem: RenderItemFunction<unknown> = defaultRenderItem;
+
+  /** Keys a record's row, so it follows the record through a re-render. */
+  @property({ attribute: false })
+  public keyFunction: KeyFn<unknown> = defaultKeyFunction;
+
+  /** Upstream layout configuration (its default flow layout when empty). */
+  @property({ attribute: false })
+  public layout: VirtualizeDirectiveConfig<unknown>['layout'] = {};
 
   /**
    * How rows map to elements: `'item'` keys each row by its record,
@@ -151,8 +188,8 @@ export default class ApexVirtualizer extends LitVirtualizer {
 
   constructor() {
     super();
-    // The upstream constructor has just assigned its default key, so the
-    // switch has to be applied per instance, after it.
+    // The field initializers have just assigned the default key, so the
+    // switch has to be applied per instance, after them.
     if (ApexVirtualizer.rowKeying === 'spike') this.keyFunction = spikeKey;
     // Rows re-render only after every `rangeChanged` listener has run (see
     // `dispatchEvent`), so the range is current before they do.
@@ -161,6 +198,16 @@ export default class ApexVirtualizer extends LitVirtualizer {
       this.#first = first;
       this.#last = last;
     });
+  }
+
+  /** Rows are light DOM children, as upstream renders them. */
+  protected override createRenderRoot() {
+    return this;
+  }
+
+  /** The upstream virtualizer the rows directive attached to this element. */
+  get #upstream() {
+    return (this as VirtualizerHostElement)[virtualizerRef];
   }
 
   /** Upstream's own render, with the body's fork of its directive. */
@@ -187,8 +234,8 @@ export default class ApexVirtualizer extends LitVirtualizer {
    * two frames since the last render, the rows directive settles it instead.
    * Anything else is left to upstream untouched.
    */
-  public override get layoutComplete(): Promise<void> | undefined {
-    const promise = super.layoutComplete;
+  public get layoutComplete(): Promise<void> | undefined {
+    const promise = this.#upstream?.layoutComplete;
     if (promise) virtualizedRows(this)?.armLayoutComplete(this.isUpdatePending);
     return promise;
   }
@@ -231,11 +278,9 @@ export default class ApexVirtualizer extends LitVirtualizer {
    * unrendered item is instead reached with a real scroll of the host, to its
    * estimated offset, which the layout then follows like any user scroll.
    */
-  public override element(
-    index: number
-  ): { scrollIntoView: (options?: RevealOptions) => void } | undefined {
+  public element(index: number): { scrollIntoView: (options?: RevealOptions) => void } | undefined {
     const target = index === Number.POSITIVE_INFINITY ? this.items.length - 1 : index;
-    if (!super.element(target)) return undefined;
+    if (!this.#upstream?.element(target)) return undefined;
     return {
       scrollIntoView: (options: RevealOptions = {}) => {
         const reveal = ++this.#reveal;
@@ -375,7 +420,8 @@ export default class ApexVirtualizer extends LitVirtualizer {
   // to the virtualizer instead of the horizontally-scrolling grid host). With
   // `scroller = false` the grid host owns both axes, so headers and pinned body cells
   // share a single sticky containing block.
-  public override scroller = false;
+  @property({ reflect: true, type: Boolean })
+  public scroller = false;
 
   public override connectedCallback() {
     // Nothing may be awaited before this call. The upstream virtualizer is only

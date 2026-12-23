@@ -82,6 +82,16 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
   than the floor, the 8px gap and the label's least width
   (`--ag-progress-label-min-w`) the label ran past the cell, and in the last
   column past the grid's edge, scrolling the grid sideways by a few pixels.
+- Keyboard moves to rows outside the rendered range work when the grid is
+  loaded from a CDN that bundles each package entry point separately, such
+  as jsDelivr's `/+esm` (which `esm.run` serves). The body element came from
+  one entry point of `@lit-labs/virtualizer` and its rows directive from
+  another, and each copy had its own `virtualizerRef` symbol, so the body
+  could not find its virtualizer: Page Down moved the active cell off the
+  screen without scrolling the body, and Ctrl/Cmd+End did nothing.
+  The body now takes everything from `virtualize.js`, so there is one copy
+  however the package is bundled. Installs through npm and a bundler were
+  not affected.
 
 ## [5.3.0] - 2026-12-04
 
