@@ -1,6 +1,6 @@
 {
   "name": "apex-grid-enterprise",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "description": "Enterprise features for apex-grid, included in the ApexCharts Premium plan and above.",
   "keywords": [
     "lit",
@@ -36,7 +36,7 @@
   },
   "dependencies": {
     "apex-commons": "^0.13.1",
-    "apex-grid": "^5.1.0"
+    "apex-grid": "^5.4.0"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.106.0",

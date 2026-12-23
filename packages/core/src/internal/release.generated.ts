@@ -3,4 +3,4 @@
 // run the script again. Committed on purpose, so tests and source builds see the
 // release that production sees.
 // prettier-ignore
-export const RELEASE = {product: 'apexgrid', version: '5.3.0', date: '2026-12-04', badge: false} as const;
+export const RELEASE = {product: 'apexgrid', version: '5.4.0', date: '2026-12-31', badge: false} as const;

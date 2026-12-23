@@ -4,10 +4,11 @@ All notable changes to the `apex-grid-enterprise` (pro) package are documented
 here. This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [0.12.0] - 2026-12-31
 
-Ships with apex-grid 5.3.1 and requires it (`^5.3.1`; the dependency floor is
-raised when the release is prepared, once core's version is 5.3.1).
+One `setLicense` call for both grids, and Shift+Arrow ranges that stay on
+body rows now that the keyboard reaches pinned rows and detail panels.
+Requires apex-grid 5.4.0 or later (`^5.4.0`).
 
 ### Added
 - Touch range selection: press and hold a cell for about a third of a second
@@ -31,7 +32,7 @@ raised when the release is prepared, once core's version is 5.3.1).
   page-wide key, so one call covers the community and enterprise grids. An
   enterprise grid never logs the community grid's keyless console notice:
   its trial watermark already says it needs a Premium key.
-- `apex-commons` moves to `^0.13.0`, the range apex-grid uses, so an app
+- `apex-commons` moves to `^0.13.1`, the range apex-grid uses, so an app
   installs one copy.
 - `renderChart()`, `createRangeChart()` and `chartModelToApexOptions()` draw
   at most 500 categories by default, and past 100 categories they label an
@@ -234,7 +235,7 @@ raised when the release is prepared, once core's version is 5.3.1).
   without a `rowId`, and a saved set whose formulas are all on drafts, still
   restore by position.
 - Shift+Arrow range extension leaves a pinned row and an expanded row's
-  detail panel to the grid's navigation. apex-grid 5.3.1 lets the keyboard
+  detail panel to the grid's navigation. apex-grid 5.4.0 lets the keyboard
   reach pinned rows and detail panels, and names a pinned row's active cell
   by its position in its band. Read as a body row, that position started a
   range on body rows the user never touched (Shift+ArrowDown on the first

@@ -4,7 +4,13 @@ All notable changes to the `apex-grid` (community) package are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased] (5.3.1)
+## [5.4.0] - 2026-12-31
+
+`ApexGrid.setLicense(key)` and a one-line console notice on keyless
+production pages, Alt+ArrowDown and Alt+ArrowUp to expand and collapse
+rows, keyboard reach of pinned rows and detail panels, group labels in
+exports, and a round of keyboard, touch and focus fixes. Nothing on the
+page changes for a grid without a key.
 
 ### Added
 - `ApexGrid.setLicense(key)` sets the ApexCharts license key for the page,
@@ -14,11 +20,12 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 - A page that sets no key logs one console warning on a production host
   (never on localhost or another development host), about 2 seconds after
   the first grid connects: from the next major version, keyless production
-  pages show a small ApexCharts badge, and a free Community key removes it.
-  Nothing on the page changes. A key set within those 2 seconds, or
-  `window.Apex.license`, keeps it quiet, and so does a detail grid inside a
+  pages show a small ApexCharts badge, and a Community key (free for
+  individuals and small organizations) removes it. Nothing on the page
+  changes. A key set within those 2 seconds, or `window.Apex.license`,
+  keeps it quiet, and so does a detail grid inside a
   keyless `apex-grid-enterprise`, which shows its own trial watermark.
-- `apex-commons` (`^0.13.0`) is now a runtime dependency.
+- `apex-commons` (`^0.13.1`) is now a runtime dependency.
 - Alt+ArrowDown and Alt+ArrowUp expand and collapse the active row: a
   detail row (also with its open panel focused), a tree parent, or a row a
   feature module renders with an expand state. See the Fixed entry on tab

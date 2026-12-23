@@ -1,7 +1,7 @@
 {
   "name": "apex-grid",
-  "version": "5.3.0",
-  "releaseDate": "2026-12-04",
+  "version": "5.4.0",
+  "releaseDate": "2026-12-31",
   "description": "Web component data grid following open-wc recommendations",
   "keywords": [
     "lit",
