@@ -149,14 +149,14 @@ npm run e2e        # run Playwright end-to-end tests
 
 ## License
 
-`apex-grid` and `react-apex-grid` use a **$2M threshold license**:
+`apex-grid` and `react-apex-grid` use a **$1M threshold license** from February 1, 2027 ($2M until January 31, 2027). The $1M threshold applies to every version, including versions released with a $2M threshold:
 
-- **Free** for individuals, and organizations with **under $2M USD in annual revenue, operating budget, funding, or equivalent financial resources**, including commercial use. No registration required.
-- **Commercial license required** once you, your parent company, affiliates, or any entity under common control reach $2M USD or more on any of those measures.
+- **Free** for individuals, and organizations with **under $1M USD in annual revenue, operating budget, funding, or equivalent financial resources** (from February 1, 2027; $2M until then), including commercial use. No registration required.
+- **Commercial license required** once you, your parent company, affiliates, or any entity under common control reach $1M USD or more (from February 1, 2027; $2M until then) on any of those measures.
 - **OEM license required** to ship the grid inside a product you distribute to customers, or a hosted product whose purpose is letting users build their own grids or dashboards, whatever your size. Using the sorting, filtering and other grid features your developers enabled does not require one.
-- **Free for open-source projects**: a free project under an OSI-approved license, with no paid edition and maintained by individuals or an organization under $2M, can bundle and redistribute the grid without an OEM license. Anyone using the project in their own app or product still follows the terms above. See [Open-Source Projects](https://apexcharts.com/license/#open-source).
+- **Free for open-source projects**: a free project under an OSI-approved license, with no paid edition and maintained by individuals or an organization under $1M (from February 1, 2027; $2M until then), can bundle and redistribute the grid without an OEM license. Anyone using the project in their own app or product still follows the terms above. See [Open-Source Projects](https://apexcharts.com/license/#open-source).
 
-`apex-grid-enterprise` is commercial software with **no free tier**: the $2M threshold does not apply to it, and it needs a **Premium** license or higher whatever your size. Without a key it renders a trial watermark, for evaluation only.
+`apex-grid-enterprise` is commercial software with **no free tier**: the Community threshold does not apply to it, and it needs a **Premium** license or higher whatever your size. Without a key it renders a trial watermark, for evaluation only.
 
 Full terms: [apex-grid](packages/core/LICENSE.md) · [apex-grid-enterprise](packages/enterprise/LICENSE.md) · [react-apex-grid](packages/react/LICENSE.md) · [apexcharts.com/license](https://apexcharts.com/license)
 

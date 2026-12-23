@@ -1130,4 +1130,4 @@ Any push whose head commit does not start with `release:` is a no-op for the wor
 
 See [LICENSE](LICENSE).
 
-The grid needs no license key. To set one (the same ApexCharts key every Apex product on the page reads), call `ApexGrid.setLicense(key)` once, before the first grid renders. Without a key, a grid on a production host logs one console line pointing at the free Community key: https://apexcharts.com/community-key/
+The grid needs no license key. To set one (the same ApexCharts key every Apex product on the page reads), call `ApexGrid.setLicense(key)` once, before the first grid renders. Without a key, a grid on a production host logs one console line pointing at the Community key, free for individuals and small organizations: https://apexcharts.com/community-key/

@@ -2,7 +2,7 @@
 
 ApexGrid Enterprise is a commercial product, included in the **Premium** plan and above.
 
-**There is no free tier for ApexGrid Enterprise.** The $2M threshold that makes some Apex products free does not apply to this one: a Premium license is required whatever your financial resources, by companies, individuals, non-profits and educators alike. Without a valid license key ApexGrid Enterprise renders with a trial watermark. Using it that way without ever having bought a license is for evaluation only.
+**There is no free tier for ApexGrid Enterprise.** The Community threshold that makes some Apex products free does not apply to this one: a Premium license is required whatever your financial resources, by companies, individuals, non-profits and educators alike. Without a valid license key ApexGrid Enterprise renders with a trial watermark. Using it that way without ever having bought a license is for evaluation only.
 
 One license key covers every Apex product your plan includes, so you do not buy a separate key for each product.
 
@@ -51,7 +51,7 @@ Required if you ship ApexGrid Enterprise inside a **product you distribute** to 
 - **Every licensed feature**, at the highest tier
 - 12-month subscription with updates & support
 
-⚠️ **Developer licenses are purchased separately.** The OEM License grants redistribution rights and carries no developer seats. Each developer who works with ApexGrid Enterprise in that application also needs a **Community + Commercial** license of their own, which is free for organizations under $2M in annual revenue, budget or funding. That is the tier whatever features your product uses, because the license key comes from the OEM License and already renders every licensed feature.
+⚠️ **Developer licenses are purchased separately.** The OEM License grants redistribution rights and carries no developer seats. Each developer who works with ApexGrid Enterprise in that application also needs a **Community + Commercial** license of their own, which is free for organizations under $1M in annual revenue, budget or funding from February 1, 2027. That is the tier whatever features your product uses, because the license key comes from the OEM License and already renders every licensed feature.
 
 This holds for ApexGrid Enterprise too, even though the Community plan does not include it on its own: the OEM license key is what covers ApexGrid Enterprise in that application.
 
