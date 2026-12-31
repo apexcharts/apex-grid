@@ -27,8 +27,10 @@ import {
   getDisplayColumns,
   PIPELINE,
   type RowRef,
+  readRowId,
   registerComponent,
   resolveExportColumns,
+  resolveExportHeaders,
   resolveExportRows,
   resolveExportValue,
   resolveRowRefs,
@@ -110,6 +112,17 @@ import {
 } from './features/infinite-row-model.js';
 import { type MasterDetailConfig, MasterDetailManager } from './features/master-detail.js';
 import {
+  holdEscape,
+  mountOverlay,
+  placeFixed,
+  scrollMoves,
+  unmountOverlay,
+  type ViewRect,
+  visibleRect,
+  watchViewport,
+  whenOverlayHostCloses,
+} from './features/overlay-host.js';
+import {
   getPivotMeta,
   PIVOT_GROUP_KEY,
   PIVOT_MODULE_ID,
@@ -150,6 +163,36 @@ const AI_PANEL = 'apex-grid-ai';
 /** Whether a panel element is registered; the toolbar offers only those that are. */
 const panelDefined = (tag: string): boolean =>
   typeof customElements !== 'undefined' && !!customElements.get(tag);
+
+/** Gap between the floating Create chart button and the edges of the visible grid body. */
+const AFFORDANCE_INSET = 10;
+
+/** Whether two viewport rects are the same box. */
+const sameRect = (a: ViewRect, b: ViewRect): boolean =>
+  a.top === b.top && a.left === b.left && a.bottom === b.bottom && a.right === b.right;
+
+/**
+ * How long, in ms, the changes that move nothing over the Create chart button (the grid's own body
+ * scrolling and its range moving, and the scrolling of a scroller that does not hold the grid, such
+ * as another grid or a side pane) must pause before the next one tests again what covers it. Page
+ * content can appear over the button or go away with no event of its own (a toast, a dismissed
+ * banner), so a lone change (a click, a key press, the start of a scroll) tests it, and a burst of
+ * them (a held arrow key, a wheel scroll) tests it once more when it stops, not four hit tests on
+ * every frame.
+ */
+const COVER_QUIET = 200;
+
+/**
+ * The longest, in ms, a stream of such changes with no pause (a ticker scrolled by script every
+ * frame, a key held down) defers testing the cover: one test this often, not one per frame.
+ */
+const COVER_MAX_AGE = 1000;
+
+/** The sticky chrome over the top of the body: the toolbar, the header rows, the pinned-top band. */
+const CHROME_ABOVE =
+  '[part~="toolbar-host"], apex-grid-group-header-row, apex-grid-header-row, [part~="pinned-top"]';
+/** The sticky chrome over the bottom of the body: the pinned-bottom band and the paginator. */
+const CHROME_BELOW = '[part~="pinned-bottom"], [part~="paginator-host"]';
 
 /** Focus a floating panel's dialog, which names it and announces its F6 shortcut. */
 const focusPanel = (panel: HTMLElement): void =>
@@ -972,21 +1015,74 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
     // On-selection charting: a floating affordance appears over a non-empty range, and Alt+F1
     // charts the selection from the keyboard (Excel-style). RANGE_CHANGED is a custom event not in
     // the grid's typed event map, so listen via the EventTarget interface.
-    (this as EventTarget).addEventListener(RANGE_CHANGED_EVENT, this.#updateChartAffordance);
+    // Once a frame at most, after the range's cells render: a held arrow key moves the range on
+    // every repeat, and the button reads layout, which would force one inside every keydown.
+    (this as EventTarget).addEventListener(RANGE_CHANGED_EVENT, this.#onChartViewportChange);
     this.addEventListener('keydown', this.#onShortcut);
-    window.addEventListener('scroll', this.#onChartViewportChange, true);
-    window.addEventListener('resize', this.#onChartViewportChange);
+    // The affordance and the outlines follow the grid as it scrolls, resizes, moves out of an
+    // inner pane or is hidden with its tab, not only on a window event.
+    this.#stopViewportWatch = watchViewport(this, this.#onChartViewportChange);
+    // A reconnect does not render again: watch the chrome already there.
+    if (this.hasUpdated) this.#observeChrome();
     // A charted range's outline and chart track the rows under it as the view changes.
     (this as EventTarget).addEventListener(VIEW_CHANGED_EVENT, this.#repositionChartRanges);
     this.#watchLicense();
     // `disconnectedCallback` drops the watermark layer and Lit does not re-render on reconnect,
     // so repaint here. Before the first update there is nothing to restore: `updated` paints.
     if (this.hasUpdated) this.#syncWatermark();
-    // Bring back the dialogs a detach took off the page (see disconnectedCallback).
-    for (const dialog of this.#floatingDialogs()) {
-      if (!dialog.isConnected) document.body.appendChild(dialog);
-    }
+    // Bring back the dialogs a detach took off the page (see disconnectedCallback), or move them
+    // with a grid that moved into or out of a modal dialog. A panel already in place stays put.
+    for (const dialog of this.#floatingDialogs()) this.#mountPanel(dialog);
     this.#chartRangeManagerInstance?.reposition();
+  }
+
+  /** Stops {@link watchViewport} for this grid (set while connected). */
+  #stopViewportWatch: (() => void) | null = null;
+
+  /** Watches the size of the chrome over the body (see {@link #observeChrome}). */
+  #chromeObserver: ResizeObserver | null = null;
+  #observedChrome = new Set<Element>();
+
+  /**
+   * The sticky chrome over the body (the toolbar, the header rows, the pinned bands and the
+   * paginator) sets where the body's rows start and end, so a change in its size moves the cells
+   * under the Create chart button and the charted-range outlines while the grid keeps its own
+   * size: the toolbar wrapping to a second row as the grid narrows, a pinned row added. Watch the
+   * chrome this render has, so those overlays follow it. Called after every update.
+   */
+  #observeChrome(): void {
+    if (!this.isConnected || typeof ResizeObserver !== 'function') return;
+    this.#chromeObserver ??= new ResizeObserver(this.#onChartViewportChange);
+    const next = new Set(this.renderRoot.querySelectorAll(`${CHROME_ABOVE}, ${CHROME_BELOW}`));
+    for (const el of this.#observedChrome) {
+      if (!next.has(el)) this.#chromeObserver.unobserve(el);
+    }
+    for (const el of next) {
+      // The border box: padding or a border moves the rows as much as content does.
+      if (!this.#observedChrome.has(el)) this.#chromeObserver.observe(el, { box: 'border-box' });
+    }
+    this.#observedChrome = next;
+  }
+
+  /** The dialog or popover the floating panels sit in, and the watch that closes them with it. */
+  #panelHost: { host: HTMLElement; stop: () => void } | null = null;
+
+  /**
+   * Mount a floating chart or Ask AI panel beside the grid: on the body, or inside the modal
+   * dialog or popover the grid sits in, in the top layer above it (see mountOverlay). There the
+   * panels close when that host closes, so none is left open, unseen, to come back with it.
+   */
+  #mountPanel(panel: HTMLElement): void {
+    const host = mountOverlay(this, panel, 'host');
+    if (this.#panelHost?.host === host) return;
+    this.#panelHost?.stop();
+    this.#panelHost = {
+      host,
+      stop: whenOverlayHostCloses(host, () => {
+        for (const chart of [...this.#chartDialogs]) chart.close();
+        this.#aiDialog?.close();
+      }),
+    };
   }
 
   /** The open floating chart and Ask AI dialogs this grid owns. */
@@ -1018,9 +1114,11 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
 
   /**
    * F6 in a floating panel: on to the next older panel, and from the oldest back to the grid's
-   * active cell. Shift+F6 goes the other way.
+   * active cell. Shift+F6 goes the other way. An Escape the panel closes on (or closes one of
+   * its popovers on) stays the panel's: it never also closes the dialog the grid sits in.
    */
   #onPanelKeydown = (event: KeyboardEvent): void => {
+    holdEscape(event, event.currentTarget as HTMLElement);
     if (!isPanelCycleKey(event)) return;
     const panels = this.#openPanels();
     const at = panels.indexOf(event.currentTarget as HTMLElement);
@@ -1038,8 +1136,22 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
   /** Pending frame for {@link #onChartViewportChange}, so a burst of scroll events costs one. */
   #viewportFrame = 0;
 
-  /** Keep both the selection affordance and any charted-range overlays anchored on scroll/resize. */
-  #onChartViewportChange = (): void => {
+  /**
+   * Keep both the selection affordance and any charted-range overlays anchored on scroll/resize.
+   * `cause` is what fired it: an event, an observer's records, or nothing for a view change.
+   */
+  #onChartViewportChange = (cause?: unknown): void => {
+    // The grid's own body scrolling and its range moving (every frame of a wheel scroll or a held
+    // arrow key) change nothing on the page around the Create chart button, and neither does a
+    // scroller that does not hold the grid (another grid, a side pane): it moves only what is
+    // inside its own box. Anything else may have moved page content over it (see #coveredAt).
+    const event = cause instanceof Event ? cause : null;
+    const quiet =
+      event?.type === RANGE_CHANGED_EVENT
+        ? event.target === this
+        : event?.type === 'scroll' && (event.target === this || !scrollMoves(event.target, this));
+    if (quiet) this.#noteOwnChange();
+    else this.#coverStale = true;
     if (this.#viewportFrame) return;
     this.#viewportFrame = requestAnimationFrame(() => {
       this.#viewportFrame = 0;
@@ -1050,6 +1162,57 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
       else this.#chartRangeManagerInstance?.reposition();
       this.#chartRangesStale = false;
     });
+  };
+
+  /**
+   * When the last change that moves nothing over the Create chart button came (the grid's own
+   * scroll or range move, or another scroller's scroll; see {@link #noteOwnChange}), as
+   * performance.now().
+   */
+  #lastOwnChange = Number.NEGATIVE_INFINITY;
+
+  /** Pending {@link #onOwnChangesQuiet} check, armed by those changes. */
+  #quietTimer = 0;
+
+  /**
+   * The grid's own body scrolled or its range moved, or a scroller that does not hold the grid
+   * scrolled. That moves no page content over the Create chart button, but page content may have
+   * come or gone since the last test with no event of its own: a change after a pause of
+   * {@link COVER_QUIET} tests the cover again, and {@link #onOwnChangesQuiet} tests it once a burst
+   * stops. A burst itself (a held key, a wheel scroll) tests nothing in between, which is what
+   * keeps its frames cheap, but one that never stops tests again every {@link COVER_MAX_AGE}.
+   */
+  #noteOwnChange(): void {
+    const now = performance.now();
+    const tested = this.#coverTest?.at ?? now;
+    if (now - this.#lastOwnChange >= COVER_QUIET || now - tested >= COVER_MAX_AGE) {
+      this.#coverStale = true;
+    }
+    this.#lastOwnChange = now;
+    // With no button placed there is no test to repeat once the burst stops (showing it places
+    // and tests it afresh), so a grid scrolled with nothing to chart arms no timer.
+    if (this.#affordancePlaced) {
+      this.#quietTimer ||= window.setTimeout(this.#onOwnChangesQuiet, COVER_QUIET);
+    }
+  }
+
+  /**
+   * {@link COVER_QUIET} after a burst of the changes {@link #noteOwnChange} takes stops: a button
+   * whose cover was last tested before the latest of them is tested once more, where the burst
+   * left it.
+   */
+  #onOwnChangesQuiet = (): void => {
+    this.#quietTimer = 0;
+    if (!this.isConnected) return;
+    const idle = performance.now() - this.#lastOwnChange;
+    if (idle < COVER_QUIET) {
+      this.#quietTimer = window.setTimeout(this.#onOwnChangesQuiet, COVER_QUIET - idle);
+      return;
+    }
+    const test = this.#coverTest;
+    if (this.#affordancePlaced && test && test.at < this.#lastOwnChange) {
+      this.#onChartViewportChange();
+    }
   };
 
   /** Set by a view change: the next frame re-drives the linked charts, not just their outlines. */
@@ -1077,10 +1240,13 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
     // a moved grid (a keyed reorder, a dashboard drag) must come back with its
     // server pipeline, columns, cache and in-flight blocks intact.
     this.removeEventListener('cellValueChanged', this.#onCellValueChanged);
-    (this as EventTarget).removeEventListener(RANGE_CHANGED_EVENT, this.#updateChartAffordance);
+    (this as EventTarget).removeEventListener(RANGE_CHANGED_EVENT, this.#onChartViewportChange);
     this.removeEventListener('keydown', this.#onShortcut);
-    window.removeEventListener('scroll', this.#onChartViewportChange, true);
-    window.removeEventListener('resize', this.#onChartViewportChange);
+    this.#stopViewportWatch?.();
+    this.#stopViewportWatch = null;
+    this.#chromeObserver?.disconnect();
+    this.#chromeObserver = null;
+    this.#observedChrome.clear();
     (this as EventTarget).removeEventListener(VIEW_CHANGED_EVENT, this.#repositionChartRanges);
     this.#licenseUnsubscribe?.();
     this.#licenseUnsubscribe = null;
@@ -1088,13 +1254,19 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
     this.#watermarkLayer = null;
     this.#chartAffordance?.remove();
     this.#chartAffordance = null;
-    // The floating dialogs and charted-range overlays live on document.body. A same-task move (a
-    // keyed reorder, a dashboard drag) leaves them in place; otherwise they leave the page with the
-    // grid and come back when it is attached again (a detail grid scrolled out and back), or go
-    // with it to garbage collection. Nothing else holds them.
+    this.#affordancePlaced = null;
+    this.#coverTest = null;
+    clearTimeout(this.#quietTimer);
+    this.#quietTimer = 0;
+    // The floating dialogs and charted-range overlays live outside the grid (see mountOverlay). A
+    // same-task move (a keyed reorder, a dashboard drag) leaves them in place; otherwise they leave
+    // the page with the grid and come back when it is attached again (a detail grid scrolled out
+    // and back), or go with it to garbage collection. Nothing else holds them.
     queueMicrotask(() => {
       if (this.isConnected) return;
-      for (const dialog of this.#floatingDialogs()) dialog.remove();
+      for (const dialog of this.#floatingDialogs()) unmountOverlay(dialog);
+      this.#panelHost?.stop();
+      this.#panelHost = null;
       this.#chartRangeManagerInstance?.reposition();
     });
     super.disconnectedCallback();
@@ -1103,20 +1275,56 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
   /** The floating "Chart" button shown over a non-empty range selection (lazily created). */
   #chartAffordance: HTMLButtonElement | null = null;
 
+  /** The label on {@link #chartAffordance}, rewritten only when the locale changes it. */
+  #affordanceLabel = '';
+
+  /** Its tooltip and accessible name, rewritten only when the locale changes them. */
+  #affordanceHint = '';
+
   /**
-   * True when the range-selection module has a non-empty active range and
-   * `<apex-grid-chart>` is registered to chart it.
+   * What {@link #chartAffordance} was last placed from (or hidden from, as covered or too big for
+   * the body): the visible body, the overlay host and the label. Null while it is hidden for
+   * having nothing to chart, so showing it again places it afresh.
+   */
+  #affordancePlaced: { body: ViewRect; host: HTMLElement; label: string } | null = null;
+
+  /**
+   * The box {@link #coveredAt} last tested, in which host, its answer and when it was tested
+   * (performance.now()): good until the cover goes stale. Null when there is none to reuse.
+   */
+  #coverTest: { box: string; host: HTMLElement; covered: boolean; at: number } | null = null;
+
+  /**
+   * Set when page content may have moved over the button since that test: any change but those
+   * {@link #noteOwnChange} takes (the grid's own, another scroller's), or one of those after a
+   * pause of {@link COVER_QUIET} or once that test is {@link COVER_MAX_AGE} old.
+   */
+  #coverStale = true;
+
+  /**
+   * True when the range-selection module has an active range worth charting and
+   * `<apex-grid-chart>` is registered to chart it: a range over at least one data row that spans
+   * more than one cell, or a lone cell that holds a number. A lone text cell (what a plain click
+   * selects) would only open on "Nothing to chart yet".
    */
   #canChartSelection(): boolean {
     // Scroll handling asks this every frame: stop at the first data row rather than
     // read the range's values (a group header or a total row alone is not chartable).
-    const bounds = this.#rangeController()?.getSelectionBounds();
-    if (!bounds || !panelDefined(CHART_PANEL)) return false;
+    const controller = this.#rangeController();
+    const bounds = controller?.getSelectionBounds();
+    if (!controller || !bounds || !panelDefined(CHART_PANEL)) return false;
     const items = this.pageItems;
+    let dataRow = false;
     for (let row = Math.max(0, bounds.top); row <= bounds.bottom && row < items.length; row += 1) {
-      if (items[row] && this.stateController.isDataRow(items[row])) return true;
+      if (items[row] && this.stateController.isDataRow(items[row])) {
+        dataRow = true;
+        break;
+      }
     }
-    return false;
+    if (!dataRow) return false;
+    if (bounds.top !== bounds.bottom || bounds.left !== bounds.right) return true;
+    const { columns, rows } = controller.gridForBounds(bounds);
+    return detectNumericColumns(columns, rows)[0] === true;
   }
 
   /**
@@ -1136,49 +1344,172 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
   };
 
   /**
-   * Show (and position) a floating "Chart" button over the grid's lower-right corner while a range
-   * is selected; hide it otherwise. Anchored to the grid's viewport rect, so it follows scroll and
-   * resize. Lives on `document.body` (like the chart dialogs) so it is never clipped by the grid.
+   * The part of the grid's body the user can see, in viewport coordinates: the host's client box
+   * (inside its border, without the scrollbars) less the sticky chrome over it (the toolbar, the
+   * header rows and the pinned-top band above, the pinned-bottom band and the paginator below),
+   * clipped by the viewport and every ancestor that clips the grid. `null` when the grid is not
+   * rendered or none of its body is in view.
+   */
+  #bodyViewport(): ViewRect | null {
+    const box = this.getBoundingClientRect();
+    const sx = this.offsetWidth > 0 ? box.width / this.offsetWidth : 1;
+    const sy = this.offsetHeight > 0 ? box.height / this.offsetHeight : 1;
+    const left = box.left + this.clientLeft * sx;
+    let top = box.top + this.clientTop * sy;
+    let bottom = top + this.clientHeight * sy;
+    const root = this.renderRoot;
+    for (const el of root.querySelectorAll(CHROME_ABOVE)) {
+      top = Math.max(top, el.getBoundingClientRect().bottom);
+    }
+    for (const el of root.querySelectorAll(CHROME_BELOW)) {
+      bottom = Math.min(bottom, el.getBoundingClientRect().top);
+    }
+    return visibleRect(this, { top, left, bottom, right: left + this.clientWidth * sx });
+  }
+
+  /**
+   * Show (and position) a floating "Chart" button in the lower-right corner of the visible part of
+   * the grid's body while a chartable range is selected; hide it otherwise, and while the grid is
+   * hidden, scrolled out of view, or shows too little of its body to hold the button. It never
+   * covers the paginator, a pinned-bottom band or a scrollbar. Mounted outside the grid (see
+   * mountOverlay) so the grid's overflow never clips it; it follows scroll, resize and visibility
+   * through {@link watchViewport}.
    */
   #updateChartAffordance = (): void => {
     // Hidden while a cell/row editor is open: the floating button would sit over
     // grid cells and swallow clicks the editor needs (e.g. the formula editor's
     // click-to-insert-reference).
     const editing = this.editingCell !== null || this.editingRow !== null;
-    if (!this.#canChartSelection() || editing) {
+    const body = !editing && this.#canChartSelection() ? this.#bodyViewport() : null;
+    if (!body) {
       if (this.#chartAffordance) this.#chartAffordance.style.display = 'none';
+      // Shown again for a later selection, it is placed and tested afresh: what covered it
+      // (or stopped covering it) meanwhile need not have fired anything.
+      this.#affordancePlaced = null;
+      this.#coverTest = null;
       return;
     }
-    let button = this.#chartAffordance;
-    if (!button) {
-      button = document.createElement('button');
-      button.type = 'button';
-      const hint = this.localize('chart.selectionHint', undefined, 'Chart the selection (Alt+F1)');
+    const button = this.#chartAffordance ?? this.#createChartAffordance();
+    // Inside the modal dialog or popover the grid sits in, which a grid can move into.
+    const host = mountOverlay(this, button);
+    const label = `\u{1F4CA} ${this.localize('toolbar.createChart')}`;
+    if (label !== this.#affordanceLabel) {
+      this.#affordanceLabel = label;
+      button.textContent = label;
+    }
+    const hint = this.localize('chart.selectionHint', undefined, 'Chart the selection (Alt+F1)');
+    if (hint !== this.#affordanceHint) {
+      this.#affordanceHint = hint;
       button.title = hint;
       button.setAttribute('aria-label', hint);
-      Object.assign(button.style, {
-        position: 'fixed',
-        zIndex: '10900',
-        font: '600 12px system-ui, sans-serif',
-        padding: '5px 11px',
-        border: '1px solid var(--_ag-text, #1f2328)',
-        background: 'var(--_ag-text, #1f2328)',
-        color: 'var(--_ag-surface, #fff)',
-        borderRadius: '6px',
-        cursor: 'pointer',
-        boxShadow: '0 2px 10px rgba(0, 0, 0, 0.22)',
-      });
-      button.addEventListener('click', () => this.#openChartDialog({ source: 'selection' }));
-      carryGridTheme(this, button);
-      document.body.appendChild(button);
-      this.#chartAffordance = button;
     }
-    button.textContent = `\u{1F4CA} ${this.localize('toolbar.createChart')}`;
+    // A wheel scroll or a held arrow key brings this here every frame. While the visible body,
+    // the host and the label are what the button was last placed from, and nothing may have
+    // covered it since, it is where it belongs (or hidden as it should be): skip the layout
+    // reads, the writes and the hit tests.
+    const placed = this.#affordancePlaced;
+    if (
+      placed &&
+      !this.#coverStale &&
+      placed.host === host &&
+      placed.label === label &&
+      sameRect(placed.body, body)
+    )
+      return;
+    this.#affordancePlaced = { body, host, label };
     button.style.display = 'block';
-    const rect = this.getBoundingClientRect();
-    button.style.top = `${Math.max(8, rect.bottom - button.offsetHeight - 14)}px`;
-    button.style.left = `${Math.max(8, rect.right - button.offsetWidth - 16)}px`;
+    const { width, height } = button.getBoundingClientRect();
+    const x = body.right - width - AFFORDANCE_INSET;
+    const y = body.bottom - height - AFFORDANCE_INSET;
+    const fits =
+      body.right - body.left >= width + 2 * AFFORDANCE_INSET &&
+      body.bottom - body.top >= height + 2 * AFFORDANCE_INSET;
+    if (!fits) {
+      // Nothing to test until it fits again, and then afresh.
+      this.#coverTest = null;
+      this.#coverStale = false;
+    }
+    if (!fits || this.#affordanceCovered(host, x, y, width, height)) {
+      button.style.display = 'none';
+      return;
+    }
+    placeFixed(button, x, y);
   };
+
+  /** Make the floating Create chart button; {@link #updateChartAffordance} labels and places it. */
+  #createChartAffordance(): HTMLButtonElement {
+    const button = document.createElement('button');
+    button.type = 'button';
+    Object.assign(button.style, {
+      position: 'fixed',
+      zIndex: '10900',
+      margin: '0',
+      font: '600 12px system-ui, sans-serif',
+      padding: '5px 11px',
+      border: '1px solid var(--_ag-text, #1f2328)',
+      background: 'var(--_ag-text, #1f2328)',
+      color: 'var(--_ag-surface, #fff)',
+      borderRadius: '6px',
+      cursor: 'pointer',
+      boxShadow: '0 2px 10px rgba(0, 0, 0, 0.22)',
+    });
+    button.addEventListener('click', () => this.#openChartDialog({ source: 'selection' }));
+    carryGridTheme(this, button);
+    this.#chartAffordance = button;
+    this.#affordanceLabel = '';
+    this.#affordanceHint = '';
+    this.#affordancePlaced = null;
+    this.#coverTest = null;
+    this.#coverStale = true;
+    return button;
+  }
+
+  /**
+   * {@link #coveredAt} for the button's box in `host`, hit-tested again only once the box moved
+   * or the cover went stale (see {@link #coverStale}): the four hit tests are most of the cost of
+   * a placement.
+   */
+  #affordanceCovered(
+    host: HTMLElement,
+    x: number,
+    y: number,
+    width: number,
+    height: number
+  ): boolean {
+    const box = `${x},${y},${width},${height}`;
+    let test = this.#coverTest;
+    if (this.#coverStale || !test || test.box !== box || test.host !== host) {
+      const covered = this.#coveredAt(x, y, width, height);
+      test = { box, host, covered, at: performance.now() };
+      this.#coverTest = test;
+      this.#coverStale = false;
+    }
+    return test.covered;
+  }
+
+  /**
+   * Whether page content paints over a corner of the viewport box (x, y, width, height) in place
+   * of the grid: a fixed site header or a sticky bar the grid scrolled under. The button, stacked
+   * above it, would take the clicks meant for it. The grid's own overlays do not count, so one
+   * opening, moving or closing leaves the answer as it was (see {@link #affordanceCovered}).
+   */
+  #coveredAt(x: number, y: number, width: number, height: number): boolean {
+    const root = this.getRootNode() as Document | ShadowRoot;
+    const own = (el: Element) =>
+      el === this.#chartAffordance ||
+      el.closest('.apex-grid-context-menu, [part^="chart-range"]') !== null ||
+      this.#floatingDialogs().some((panel) => panel.contains(el));
+    const corners = [
+      [x + 1, y + 1],
+      [x + width - 1, y + 1],
+      [x + 1, y + height - 1],
+      [x + width - 1, y + height - 1],
+    ];
+    return corners.some(([cx, cy]) => {
+      const top = root.elementsFromPoint(cx, cy).find((el) => !own(el));
+      return top !== undefined && top !== this && !this.contains(top);
+    });
+  }
 
   /** Computes the configured {@link aggregations} over the grid's data. */
   public getAggregations(): AggregationResults {
@@ -1225,14 +1556,22 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
 
   /**
    * Serialize stored formulas with a durable row reference: the `rowId` in
-   * effect for this call (the option, else the grid's), or the data index.
+   * effect for this call (the option, else the grid's), or the data index,
+   * also for a row that `rowId` gives no id for (it returns `null` or
+   * `undefined`, or throws). Such a row (an unsaved draft) has nothing else
+   * to name it by, so its formula is restored by position (see
+   * {@link #resolveFormulas} for the rows it may land on).
    */
-  #serializeFormulas(rowId: ((row: T) => string | number) | undefined): FormulaStateEntry[] {
+  #serializeFormulas(
+    rowId: ((row: T) => string | number | null | undefined) | undefined
+  ): FormulaStateEntry[] {
     return (this.#formulaController()?.listFormulas() ?? []).map(
-      ({ row, index, columnKey, src }) =>
-        rowId
-          ? { row: { id: rowId(row) }, column: columnKey, src, origin: index }
-          : { row: { index }, column: columnKey, src }
+      ({ row, index, columnKey, src }) => {
+        const id = readRowId(rowId, row);
+        return id !== undefined
+          ? { row: { id }, column: columnKey, src, origin: index }
+          : { row: { index }, column: columnKey, src };
+      }
     );
   }
 
@@ -1388,14 +1727,32 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
    * that lack a row, column or source are malformed; entries whose row is gone
    * do not resolve. Both are dropped and counted, one message each, as core row
    * slices report them, through `warn` (which throws in strict mode).
+   *
+   * When some entry names its row by id, the formulas were saved under a
+   * `rowId`, and an `index` entry is a draft's (a row that `rowId` gave no id
+   * for): it resolves only onto a row that the `rowId` in effect gives no id
+   * for either, so it never lands on a saved row, nor over a saved row's own
+   * formula, after rows were added or moved. Formulas saved without a `rowId`
+   * (no entry has an id) restore by position, as they always did.
    */
   #resolveFormulas(
     formulas: ReadonlyArray<unknown>,
-    rowId: ((row: T) => string | number) | undefined,
+    rowId: ((row: T) => string | number | null | undefined) | undefined,
     warn: (message: string) => void
   ): FormulaRestoreEntry<T>[] {
     // One id map for every entry (a per-entry resolve rebuilt it per formula).
-    const byId = rowId ? new Map(this.data.map((row) => [rowId(row), row])) : null;
+    // A row the resolver gives no id for is left out: no id ref names it.
+    let byId: Map<string | number, T> | null = null;
+    if (rowId) {
+      byId = new Map();
+      for (const row of this.data) {
+        const id = readRowId(rowId, row);
+        if (id !== undefined) byId.set(id, row);
+      }
+    }
+    const savedById =
+      !!rowId &&
+      formulas.some((entry) => isRecord(entry) && isRecord(entry.row) && 'id' in entry.row);
     const entries: FormulaRestoreEntry<T>[] = [];
     let malformed = 0;
     for (const entry of formulas as Partial<FormulaStateEntry>[]) {
@@ -1405,7 +1762,8 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
         continue;
       }
       const byIdRef = 'id' in ref;
-      const row = byIdRef ? byId?.get(ref.id) : resolveRowRefs([ref], this.data)[0];
+      let row = byIdRef ? byId?.get(ref.id) : resolveRowRefs([ref], this.data)[0];
+      if (row && !byIdRef && savedById && readRowId(rowId, row) !== undefined) row = undefined;
       if (row) {
         const origin = byIdRef ? entry.origin : (ref as { index: number }).index;
         entries.push({ row, columnKey: entry.column, src: entry.src, origin });
@@ -1676,6 +2034,7 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
     // SSRM only attaches a range listener when intra-group pagination is on.
     this.#ssrmManager?.attach();
     this.#emitViewChanged();
+    this.#observeChrome();
     // Entering/leaving edit mode re-renders the grid but fires no range event,
     // so sync the selection-chart affordance here (it hides while editing).
     const editing = this.editingCell !== null || this.editingRow !== null;
@@ -1732,10 +2091,58 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
     this.#infiniteManager?.refresh();
   }
 
-  /** Rows of collapsed server-side groups stay cached and come back on expand, so undo keeps them. */
-  protected override *historyRecords(): Iterable<T> {
-    yield* this.data;
-    if (this.#ssrmManager) yield* this.#ssrmManager.cachedRecords();
+  /**
+   * Rows of collapsed server-side groups stay cached and come back on expand,
+   * so undo, the selection and the expanded rows keep them. Loading
+   * placeholders are left out: they stand in for rows not fetched yet, which
+   * nothing can name, and a large row count is mostly placeholders. Each
+   * record comes once: every loaded row the server-side model shows is also
+   * in its block cache, and a pass that counts the records it finds (see
+   * `HeldRecords.matchSet`) must not count one twice. Without either row
+   * model the records are the data array itself, which a pass reads fastest.
+   */
+  protected override historyRecords(): Iterable<T> {
+    return this.#infiniteManager || this.#ssrmManager ? this.#loadedRecords() : this.data;
+  }
+
+  /**
+   * {@link historyRecords}, then the selected and expanded rows the last
+   * reset of a server row model (a sort, a filter or a refresh) kept until
+   * their block loads again, so the reset alone drops none of them. Only the
+   * selection and the expanded rows hold those: undo, the pins and the
+   * manual order let go of a row at a reset, as they always did. A kept row
+   * is never a loaded or cached row (the load that brings it back lets it
+   * go), so each record still comes once.
+   */
+  protected override selectionRecords(): Iterable<T> {
+    const kept = this.#infiniteManager?.keptRecords() ?? this.#ssrmManager?.keptRecords();
+    return kept && kept.size > 0 ? this.#withKept(kept) : this.historyRecords();
+  }
+
+  /** {@link historyRecords} under a row model that loads rows, then `kept`. */
+  *#withKept(kept: Iterable<T>): Iterable<T> {
+    yield* this.#loadedRecords();
+    yield* kept;
+  }
+
+  /** The records {@link historyRecords} yields under a row model that loads rows. */
+  *#loadedRecords(): Iterable<T> {
+    const ssrm = this.#ssrmManager;
+    if (!ssrm) {
+      for (const row of this.data) if (!this.isRowLoading(row)) yield row;
+      return;
+    }
+    const seen = new Set<T>();
+    for (const row of this.data) {
+      if (this.isRowLoading(row) || seen.has(row)) continue;
+      seen.add(row);
+      yield row;
+    }
+    for (const row of ssrm.cachedRecords()) {
+      if (seen.has(row)) continue;
+      seen.add(row);
+      yield row;
+    }
   }
 
   /** Whether the server-side (grouping) row model is active. */
@@ -2378,6 +2785,7 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
         modelForBounds: (bounds, definition) => this.getRangeChartModel(definition, bounds),
         extent: () => ({ rows: this.pageItems.length, cols: this.#visibleColumns().length }),
         announce: (message) => this.announce(message),
+        viewportRect: () => this.#bodyViewport(),
       });
     }
     return this.#chartRangeManagerInstance;
@@ -2425,12 +2833,13 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
       ai.mode = 'dialog';
       ai.grid = this;
       ai.addEventListener('apex-ai-closed', () => {
-        ai.remove();
+        unmountOverlay(ai);
         this.#aiDialog = null;
       });
-      document.body.appendChild(ai);
       this.#aiDialog = ai;
     }
+    // Again on a later open: the grid may have moved into or out of a modal dialog since.
+    this.#mountPanel(this.#aiDialog);
     this.#trackPanel(this.#aiDialog);
     this.#aiDialog.show();
   }
@@ -2463,13 +2872,13 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
       options.source === 'selection' ? this.#rangeController()?.getSelectionBounds() : null;
     chart.addEventListener('apex-chart-closed', () => {
       this.#chartRangeManagerInstance?.unlink(chart);
-      chart.remove();
+      unmountOverlay(chart);
       this.#chartDialogs.delete(chart);
     });
-    // On the body so the grid never clips it; carry the grid's theme with it.
+    // Outside the grid so it never clips it (see #mountPanel); carry the grid's theme with it.
     carryGridTheme(this, chart);
-    document.body.appendChild(chart);
     this.#chartDialogs.add(chart);
+    this.#mountPanel(chart);
     this.#trackPanel(chart);
     chart.show();
     if (linkedBounds) this.#chartRangeManager().link(chart, linkedBounds);
@@ -2570,7 +2979,7 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
     const sources = this.#formulaSources(opts, columns, rows);
     const bytes = buildXLSX({
       name: opts.sheetName ?? 'Sheet1',
-      headers: includeHeader ? columns.map((column) => getColumnLabel(column)) : [],
+      headers: includeHeader ? resolveExportHeaders(this, columns, opts) : [],
       rows: rows.map((row) =>
         columns.map((column): XLSXCell => {
           const value = resolveExportValue(column, row, opts);

@@ -3,7 +3,7 @@ import { isComposing, registerComponent, trackCompositions } from 'apex-grid/int
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import type { AIMode, AIResult, Plan } from './features/ai/index.js';
-import { OverlayTheme } from './features/carry-theme.js';
+import { OverlayTheme, overlayControlStyles } from './features/carry-theme.js';
 import {
   captureFocus,
   type FocusReturn,
@@ -98,14 +98,7 @@ export class ApexGridAI extends LitElement {
   }
 
   public static override styles = css`
-    /* Popup tokens (carried from the bound grid): unset, the controls keep
-       the browser's own colours. */
-    :where(button, input, select, textarea) {
-      color: var(--_ag-overlay-text, revert);
-    }
-    :where(input:not([type='checkbox'], [type='radio']), select, textarea) {
-      background-color: var(--_ag-overlay, revert);
-    }
+    ${overlayControlStyles}
     :host {
       display: block;
       font: 12.8px/1.4 var(--_ag-overlay-font, system-ui, sans-serif);

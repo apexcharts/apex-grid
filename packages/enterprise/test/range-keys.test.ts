@@ -1,6 +1,11 @@
 import { expect, fixture, fixtureCleanup, html, nextFrame } from '@open-wc/testing';
 import type { ColumnConfiguration } from 'apex-grid';
-import { ApexGridEnterprise, enterpriseModules, type RangeBounds } from '../src/index.js';
+import {
+  ApexGridEnterprise,
+  enterpriseModules,
+  type RangeBounds,
+  rangeSelectionModule,
+} from '../src/index.js';
 import { settle as settleLayout } from './settle.js';
 
 // Range selection keys and pointer drags: which keys the grid acts on, RTL
@@ -403,7 +408,7 @@ describe('range selection keys and pointer', () => {
     expect(grid.getSelectionBounds()).to.equal(null);
   });
 
-  it('Shift+Arrow on an active pinned cell starts no range on the body', async () => {
+  it('Shift+Arrow on an active pinned cell seeds no range from its band index', async () => {
     const data = rows();
     const grid = await mount({ data });
     (grid as unknown as { rowPinning: unknown }).rowPinning = { enabled: true };
@@ -421,9 +426,20 @@ describe('range selection keys and pointer', () => {
     (pinnedCell as HTMLElement).click();
     await settle(grid);
     grid.clearRangeSelection();
+    // Not an extension (a range cannot start on a pinned row), so the grid's
+    // navigation moves the cursor into the body and the range follows it
+    // there: one cell on body row 0, not band row 0 read as body rows 0 to 1.
     key(pinnedCell, 'ArrowDown', { shift: true });
     await settle(grid);
-    expect(grid.getSelectionBounds(), 'no range on body rows 0 and 1').to.equal(null);
+    const active = (grid as unknown as { stateController: { active: unknown } }).stateController
+      .active;
+    expect(active, 'cursor in the body').to.eql({ column: 'amount', row: 0 });
+    expect(grid.getSelectionBounds(), 'no range on body rows 0 and 1').to.eql({
+      top: 0,
+      bottom: 0,
+      left: 2,
+      right: 2,
+    });
   });
 
   // --- ent-range-a-5 / ent-range-b-9: pointercancel and disconnect --------
@@ -522,6 +538,388 @@ describe('range selection keys and pointer', () => {
       globalThis.dispatchEvent(new PointerEvent('pointerup'));
       expect(data.map((r) => r.amount)).to.eql([10, 20, 30, 40]);
       expect(grid.getSelectionRanges()).to.eql([{ top: 0, bottom: 0, left: 2, right: 3 }]);
+    });
+  });
+
+  // --- G4-01: the range follows keyboard navigation -----------------------
+
+  describe('the range follows the active cell', () => {
+    type Active = { column: string; row: number; band?: string };
+    const internals = (grid: Grid) => grid as unknown as { stateController: { active: Active } };
+    const activate = (grid: Grid, row: number, column: string) => {
+      internals(grid).stateController.active = { column, row };
+    };
+    const activeOf = (grid: Grid) => internals(grid).stateController.active;
+    const bodyOf = (grid: Grid) =>
+      grid.shadowRoot!.querySelector('apex-virtualizer') as unknown as HTMLElement;
+    const columnIndex = (key: string) => columns.findIndex((c) => c.key === key);
+    const countEvents = (grid: Grid) => {
+      const counter = { fired: 0 };
+      (grid as EventTarget).addEventListener('apex-range-changed', () => {
+        counter.fired += 1;
+      });
+      return counter;
+    };
+    const copyFrom = (target: EventTarget) => {
+      const event = new ClipboardEvent('copy', {
+        clipboardData: new DataTransfer(),
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(event);
+      return event;
+    };
+
+    it('each navigation key collapses the range onto the new active cell, in one event', async () => {
+      const grid = await mount({ data: rows(60), height: 400 });
+      const counter = countEvents(grid);
+      const keys: Array<[string, { ctrl?: boolean }]> = [
+        ['ArrowDown', {}],
+        ['ArrowUp', {}],
+        ['ArrowRight', {}],
+        ['ArrowLeft', {}],
+        ['End', {}],
+        ['Home', {}],
+        ['PageDown', {}],
+        ['PageUp', {}],
+        ['End', { ctrl: true }],
+        ['Home', { ctrl: true }],
+      ];
+      for (const [name, opts] of keys) {
+        activate(grid, 5, 'name');
+        grid.selectRange({ row: 2, column: 'id' }, { row: 8, column: 'score' });
+        await settle(grid);
+        counter.fired = 0;
+        key(bodyOf(grid), name, opts);
+        const active = activeOf(grid);
+        expect(active, `${name} moved the cursor`).to.not.eql({ column: 'name', row: 5 });
+        const col = columnIndex(active.column);
+        expect(grid.getSelectionRanges(), `${opts.ctrl ? 'Ctrl+' : ''}${name}`).to.eql([
+          { top: active.row, bottom: active.row, left: col, right: col },
+        ]);
+        expect(counter.fired, `${name} events`).to.equal(1);
+      }
+    });
+
+    it('copy, paste and aria-selected follow the cell the arrows reached', async () => {
+      const data = rows();
+      const grid = await mount({ data });
+      activate(grid, 0, 'name');
+      grid.selectRange({ row: 0, column: 'name' });
+      const body = bodyOf(grid);
+      key(body, 'ArrowDown');
+      key(body, 'ArrowDown');
+      key(body, 'ArrowRight');
+      await settle(grid);
+
+      expect(cellAt(grid, 2, 'amount')!.getAttribute('aria-selected')).to.equal('true');
+      expect(cellAt(grid, 0, 'name')!.hasAttribute('aria-selected')).to.equal(false);
+      const copy = copyFrom(cellAt(grid, 2, 'amount')!);
+      expect(copy.defaultPrevented, 'copy taken by the range').to.equal(true);
+      expect(copy.clipboardData?.getData('text/plain')).to.equal('30');
+
+      grid.pasteText('99');
+      expect(data[2].amount, 'pasted into the focused cell').to.equal(99);
+      expect(data[0].name, 'the clicked cell untouched').to.equal('A');
+    });
+
+    it('Tab out of an editor moves the range to the cell it lands on', async () => {
+      const grid = await mount();
+      activate(grid, 1, 'name');
+      grid.selectRange({ row: 0, column: 'id' }, { row: 3, column: 'score' });
+      await grid.editCell(1, 'name');
+      await settle(grid);
+      const cell = cellAt(grid, 1, 'name')!;
+      const input = cell.shadowRoot!.querySelector('input')!;
+      expect(input, 'editor open').to.exist;
+      key(input, 'Tab');
+      for (let i = 0; i < 30 && activeOf(grid).column !== 'amount'; i += 1) await nextFrame();
+      expect(activeOf(grid)).to.eql({ column: 'amount', row: 1 });
+      expect(grid.getSelectionBounds()).to.eql({ top: 1, bottom: 1, left: 2, right: 2 });
+    });
+
+    it('a Shift-press keeps its extended range when its click moves the active cell', async () => {
+      const grid = await mount();
+      interact(grid, 'down', 0, 'id');
+      interact(grid, 'up', 0, 'id');
+      controllerOf(grid).handleCellInteraction({
+        kind: 'down',
+        row: grid.pageItems[2],
+        rowIndex: 2,
+        column: grid.columns.find((c) => c.key === 'amount')!,
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        originalEvent: new PointerEvent('pointerdown', { button: 0 }),
+      });
+      interact(grid, 'up', 2, 'amount');
+      // The grid's click handler then makes the clicked cell active.
+      cellAt(grid, 2, 'amount')!.click();
+      expect(activeOf(grid)).to.eql({ column: 'amount', row: 2 });
+      expect(grid.getSelectionBounds()).to.eql({ top: 0, bottom: 2, left: 0, right: 2 });
+
+      // A key ends the press: the next move is navigation again.
+      key(bodyOf(grid), 'ArrowDown');
+      expect(grid.getSelectionBounds()).to.eql({ top: 3, bottom: 3, left: 2, right: 2 });
+    });
+
+    it('moving onto a pinned row clears the range it cannot cover', async () => {
+      const data = rows();
+      const grid = await mount({ data });
+      (grid as unknown as { rowPinning: unknown }).rowPinning = { enabled: true };
+      await grid.updateComplete;
+      (grid as unknown as { pinRow(row: Row, at: 'top'): boolean }).pinRow(data[3], 'top');
+      await settle(grid);
+      activate(grid, 0, 'name');
+      grid.selectRange({ row: 0, column: 'name' }, { row: 1, column: 'amount' });
+      key(bodyOf(grid), 'ArrowUp');
+      expect(activeOf(grid).band, 'cursor on the pinned row').to.equal('top');
+      expect(grid.getSelectionBounds()).to.equal(null);
+    });
+
+    it('a body cell taking focus with no range seeds one at the active cell', async () => {
+      const withLink: ColumnConfiguration<Row>[] = [
+        { ...columns[0], cellTemplate: () => html`<a class="probe" href="#x">go</a>` },
+        ...columns.slice(1),
+      ];
+      const grid = await mount({ columns: withLink });
+      activate(grid, 2, 'amount');
+      grid.clearRangeSelection();
+      await settle(grid);
+      const outside = document.createElement('button');
+      document.body.append(outside);
+      try {
+        // Another cell taking focus seeds nothing: the click that focused
+        // it moves the active cell, and the range with it.
+        outside.focus();
+        cellAt(grid, 1, 'name')!.focus();
+        expect(grid.getSelectionBounds()).to.equal(null);
+        // Nor does a control inside a cell, which is not the cell itself.
+        cellAt(grid, 2, 'id')!.shadowRoot!.querySelector<HTMLElement>('a.probe')!.focus();
+        expect(grid.getSelectionBounds()).to.equal(null);
+
+        outside.focus();
+        cellAt(grid, 2, 'amount')!.focus();
+        expect(grid.getSelectionBounds()).to.eql({ top: 2, bottom: 2, left: 2, right: 2 });
+
+        // The body itself (Tab entry while the active row is scrolled away).
+        grid.clearRangeSelection();
+        outside.focus();
+        bodyOf(grid).focus();
+        expect(grid.getSelectionBounds()).to.eql({ top: 2, bottom: 2, left: 2, right: 2 });
+      } finally {
+        outside.remove();
+      }
+    });
+
+    it('copy, pasteText and fillTo act on the active cell when nothing is selected', async () => {
+      const data = rows();
+      const grid = await mount({ data });
+      activate(grid, 1, 'amount');
+      await settle(grid);
+
+      grid.clearRangeSelection();
+      const copy = copyFrom(cellAt(grid, 1, 'amount')!);
+      expect(copy.clipboardData?.getData('text/plain'), 'copied the active cell').to.equal('20');
+
+      grid.clearRangeSelection();
+      grid.pasteText('77');
+      expect(data[1].amount).to.equal(77);
+      expect(grid.getSelectionBounds()).to.eql({ top: 1, bottom: 1, left: 2, right: 2 });
+
+      grid.clearRangeSelection();
+      grid.fillTo({ row: 3, column: 'amount' });
+      expect(data.map((r) => r.amount)).to.eql([10, 77, 77, 77]);
+
+      grid.clearRangeSelection();
+      await withReadText('5', async () => {
+        key(cellAt(grid, 1, 'amount')!, 'v', { ctrl: true });
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(data[1].amount, 'Ctrl+V pasted at the active cell').to.equal(5);
+    });
+
+    it('with no active cell there is nothing to fall back to', async () => {
+      const data = rows();
+      const grid = await mount({ data });
+      grid.pasteText('77');
+      grid.fillTo({ row: 3, column: 'amount' });
+      expect(await grid.copySelection()).to.equal(false);
+      expect(grid.getSelectionBounds()).to.equal(null);
+      expect(data.map((r) => r.amount)).to.eql([10, 20, 30, 40]);
+    });
+
+    it('the cursor kept on a cell that exists after a data change leaves the range alone', async () => {
+      const grid = await mount({ data: rows(10) });
+      activate(grid, 8, 'amount');
+      grid.selectRange({ row: 0, column: 'id' }, { row: 1, column: 'name' });
+      grid.data = rows(3);
+      await settle(grid);
+      expect(activeOf(grid).row, 'cursor clamped to the last row').to.equal(2);
+      expect(grid.getSelectionBounds()).to.eql({ top: 0, bottom: 1, left: 0, right: 1 });
+    });
+
+    it('is inert while range selection is off', async () => {
+      const grid = await mount();
+      grid.rangeSelection = false;
+      await grid.updateComplete;
+      activate(grid, 1, 'name');
+      key(bodyOf(grid), 'ArrowDown');
+      expect(grid.getSelectionBounds()).to.equal(null);
+    });
+
+    it('a move onto the selected cell itself, or onto no visible column, changes nothing', async () => {
+      const grid = await mount();
+      activate(grid, 0, 'id');
+      grid.selectRange({ row: 2, column: 'amount' });
+      const counter = countEvents(grid);
+      activate(grid, 2, 'amount');
+      activate(grid, 1, 'missing');
+      expect(grid.getSelectionBounds()).to.eql({ top: 2, bottom: 2, left: 2, right: 2 });
+      expect(counter.fired).to.equal(0);
+    });
+
+    it("hears the cursor through navigation's change hook, leaving its accessor alone", () => {
+      const host = { addController() {} };
+      let listener: unknown = null;
+      const navigation = {
+        active: { column: 'id', row: 0 },
+        onActiveChange(fn: unknown) {
+          listener = fn;
+          return () => {};
+        },
+      };
+      rangeSelectionModule.create(host as never, { navigation } as never);
+      expect(listener, 'subscribed').to.be.a('function');
+      expect(Object.getOwnPropertyDescriptor(navigation, 'active')?.value).to.eql({
+        column: 'id',
+        row: 0,
+      });
+    });
+  });
+
+  // --- TOUCH-02 / SCALE-03: a touch pan is not a tap ------------------------
+
+  describe('touch and pen presses', () => {
+    type Active = { column: string; row: number };
+    const activeOf = (grid: Grid) =>
+      (grid as unknown as { stateController: { active: Active } }).stateController.active;
+
+    function pointer(
+      target: HTMLElement,
+      type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+      opts: { pointerType?: string; pointerId?: number; dx?: number; dy?: number } = {}
+    ): void {
+      const rect = target.getBoundingClientRect();
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          composed: true,
+          button: type === 'pointermove' ? -1 : 0,
+          buttons: type === 'pointerdown' || type === 'pointermove' ? 1 : 0,
+          pointerId: opts.pointerId ?? 3,
+          pointerType: opts.pointerType ?? 'touch',
+          isPrimary: true,
+          clientX: rect.left + rect.width / 2 + (opts.dx ?? 0),
+          clientY: rect.top + rect.height / 2 + (opts.dy ?? 0),
+        })
+      );
+    }
+
+    async function mountWithRange() {
+      const data = rows(30);
+      const grid = await mount({ data, height: 300 });
+      interact(grid, 'down', 0, 'name');
+      interact(grid, 'up', 0, 'name');
+      grid.selectRange({ row: 0, column: 'name' }, { row: 2, column: 'amount' });
+      await settle(grid);
+      const counter = { fired: 0 };
+      (grid as EventTarget).addEventListener('apex-range-changed', () => {
+        counter.fired += 1;
+      });
+      return { grid, data, counter };
+    }
+
+    const before = [{ top: 0, bottom: 2, left: 1, right: 2 }];
+
+    it('a pan that starts on a cell keeps the range and the active cell', async () => {
+      const { grid, counter } = await mountWithRange();
+      const cell = cellAt(grid, 4, 'id')!;
+      pointer(cell, 'pointerdown');
+      expect(grid.getSelectionRanges(), 'nothing applied at pointerdown').to.eql(before);
+      pointer(cell, 'pointermove', { dy: -4 });
+      pointer(cell, 'pointercancel');
+      expect(grid.getSelectionRanges()).to.eql(before);
+      expect(activeOf(grid)).to.eql({ column: 'name', row: 0 });
+      expect(counter.fired, 'no range event').to.equal(0);
+      // The pointerup the next touch sends finds nothing held.
+      pointer(cell, 'pointerup');
+      expect(grid.getSelectionRanges()).to.eql(before);
+      expect(counter.fired).to.equal(0);
+    });
+
+    it('a tap selects the cell on pointerup, in one range event', async () => {
+      const { grid, counter } = await mountWithRange();
+      const cell = cellAt(grid, 4, 'id')!;
+      pointer(cell, 'pointerdown');
+      pointer(cell, 'pointermove', { dx: 3, dy: 2 });
+      pointer(cell, 'pointerup', { dx: 3, dy: 2 });
+      expect(grid.getSelectionRanges()).to.eql([{ top: 4, bottom: 4, left: 0, right: 0 }]);
+      expect(activeOf(grid)).to.eql({ column: 'id', row: 4 });
+      // The click the browser sends after a tap changes nothing more.
+      cell.click();
+      expect(grid.getSelectionRanges()).to.eql([{ top: 4, bottom: 4, left: 0, right: 0 }]);
+      expect(counter.fired).to.equal(1);
+    });
+
+    it('a touch that travels past the tap slop selects nothing, cancelled or not', async () => {
+      const { grid, counter } = await mountWithRange();
+      const cell = cellAt(grid, 4, 'id')!;
+      pointer(cell, 'pointerdown');
+      pointer(cell, 'pointermove', { dy: -30 });
+      pointer(cell, 'pointerup', { dy: -30 });
+      // Lifted far from where it pressed, with no move heard in between.
+      pointer(cell, 'pointerdown');
+      pointer(cell, 'pointerup', { dx: 40 });
+      expect(grid.getSelectionRanges()).to.eql(before);
+      expect(activeOf(grid)).to.eql({ column: 'name', row: 0 });
+      expect(counter.fired).to.equal(0);
+    });
+
+    it('a pen press on a touch screen waits for its pointerup too', async () => {
+      const { grid, counter } = await mountWithRange();
+      const cell = cellAt(grid, 4, 'amount')!;
+      // A pen pans only where the device has a touch screen.
+      Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 1 });
+      try {
+        pointer(cell, 'pointerdown', { pointerType: 'pen' });
+        pointer(cell, 'pointercancel', { pointerType: 'pen' });
+        expect(grid.getSelectionRanges()).to.eql(before);
+        pointer(cell, 'pointerdown', { pointerType: 'pen' });
+        pointer(cell, 'pointerup', { pointerType: 'pen' });
+      } finally {
+        Reflect.deleteProperty(navigator, 'maxTouchPoints');
+      }
+      expect(grid.getSelectionRanges()).to.eql([{ top: 4, bottom: 4, left: 2, right: 2 }]);
+      expect(counter.fired).to.equal(1);
+    });
+
+    it('a held press is dropped when its pointerup lands outside the cells', async () => {
+      const { grid, counter } = await mountWithRange();
+      pointer(cellAt(grid, 4, 'id')!, 'pointerdown');
+      globalThis.dispatchEvent(new PointerEvent('pointerup', { pointerId: 3 }));
+      expect(grid.getSelectionRanges()).to.eql(before);
+      expect(counter.fired).to.equal(0);
+    });
+
+    it('a mouse press still selects at pointerdown', async () => {
+      const { grid } = await mountWithRange();
+      const cell = cellAt(grid, 4, 'id')!;
+      pointer(cell, 'pointerdown', { pointerType: 'mouse' });
+      expect(grid.getSelectionRanges()).to.eql([{ top: 4, bottom: 4, left: 0, right: 0 }]);
+      expect(activeOf(grid)).to.eql({ column: 'id', row: 4 });
+      pointer(cell, 'pointerup', { pointerType: 'mouse' });
     });
   });
 

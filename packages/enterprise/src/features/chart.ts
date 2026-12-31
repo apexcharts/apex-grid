@@ -378,6 +378,54 @@ export type ChartType =
 /** Circular types take ApexCharts' `{ series: number[], labels }` shape, not the cartesian one. */
 const CIRCULAR: ReadonlySet<ChartType> = new Set(['pie', 'donut']);
 
+/**
+ * The most categories a chart draws unless told otherwise (see
+ * {@link RenderChartOptions.maxCategories}). Drawing time grows faster than the category count
+ * (in Chromium 2,000 categories took 0.6s, 5,000 took 3s and 10,000 took 18s, all on the main
+ * thread), while 500 draw in about a tenth of a second. A 460px chart has under a pixel per
+ * category at 500 already, so more would only cost time.
+ */
+export const DEFAULT_MAX_CHART_CATEGORIES = 500;
+
+/**
+ * Above this many categories one label per category no longer fits: the category axis labels
+ * an evenly spaced sample ({@link DENSE_CHART_TICKS} of them) and data labels are left off.
+ */
+export const DENSE_CHART_CATEGORIES = 100;
+
+/** How many category labels a chart over {@link DENSE_CHART_CATEGORIES} draws. */
+const DENSE_CHART_TICKS = 10;
+
+/**
+ * A category budget as a whole number of categories: `Infinity` for none, and the
+ * {@link DEFAULT_MAX_CHART_CATEGORIES} for anything that is not a number of at least 1.
+ */
+export function chartCategoryBudget(value?: number | null): number {
+  if (value === Number.POSITIVE_INFINITY) return value;
+  return typeof value === 'number' && value >= 1 ? Math.floor(value) : DEFAULT_MAX_CHART_CATEGORIES;
+}
+
+/**
+ * Cut a model to its first `maxCategories` categories (see {@link chartCategoryBudget}), every
+ * series with them. `total` is the category count before the cut, so a caller can say how much
+ * it left out. A model within the budget comes back as is.
+ */
+export function limitChartModel(
+  model: ChartModel,
+  maxCategories?: number | null
+): { model: ChartModel; total: number } {
+  const total = model.categories.length;
+  const max = chartCategoryBudget(maxCategories);
+  if (total <= max) return { model, total };
+  return {
+    model: {
+      categories: model.categories.slice(0, max),
+      series: model.series.map((series) => ({ ...series, data: series.data.slice(0, max) })),
+    },
+    total,
+  };
+}
+
 /** Options for {@link renderApexChart} / {@link chartModelToApexOptions}. */
 export interface RenderChartOptions {
   /** Friendly chart type, or `'auto'` for the recommended-type heuristic. Defaults to `'column'`. */
@@ -390,6 +438,14 @@ export interface RenderChartOptions {
    * column, the rest = line.
    */
   readonly comboTypes?: ChartType[];
+  /**
+   * The most categories to draw: a longer model is cut to its first `maxCategories`, so a large
+   * range or view cannot stall the page while ApexCharts draws it. Defaults to
+   * {@link DEFAULT_MAX_CHART_CATEGORIES} (500); `Infinity` draws every category. Over
+   * {@link DENSE_CHART_CATEGORIES} the category axis labels an evenly spaced sample and data
+   * labels default off (`apexOptions` can turn either back on).
+   */
+  readonly maxCategories?: number;
   /** Extra ApexCharts options, deep-merged last (escape hatch). */
   readonly apexOptions?: Partial<ApexOptions>;
 }
@@ -487,18 +543,24 @@ function escapedLabelOptions(user: ApexOptions, model: ChartModel): ApexOptions 
 /**
  * Pure transform: a {@link ChartModel} + options into an ApexCharts options object. No ApexCharts
  * import, so it is unit-tested directly. Handles the cartesian vs circular (pie/donut) data shapes
- * and combo per-series types, resolves `type: 'auto'`, and deep-merges `apexOptions` last so the
- * caller can override anything.
+ * and combo per-series types, resolves `type: 'auto'`, cuts the model to
+ * {@link RenderChartOptions.maxCategories}, and deep-merges `apexOptions` last so the caller can
+ * override anything.
  */
 export function chartModelToApexOptions(
-  model: ChartModel,
+  fullModel: ChartModel,
   options: RenderChartOptions = {}
 ): ApexOptions {
+  const { model } = limitChartModel(fullModel, options.maxCategories);
   const requested = options.type ?? 'column';
   const type: ChartType = requested === 'auto' ? recommendChartType(model) : requested;
   const height = options.height ?? 320;
   const title = options.title ? { title: { text: options.title } } : {};
   const userApex = options.apexOptions ?? {};
+  // Past the dense threshold a label per point overlaps the next and costs a text node each:
+  // data labels default off, under the caller's own `dataLabels`.
+  const dense = model.categories.length > DENSE_CHART_CATEGORIES;
+  const dataLabels = dense ? { dataLabels: { enabled: false, ...userApex.dataLabels } } : {};
   // Deep-merge `chart` and `xaxis` (per-key, caller wins) and place them LAST in the returned
   // object. A shallow `...apexOptions` spread would replace the whole `chart` / `xaxis` object and
   // silently drop what we computed whenever a caller passes a nested option: a `chart.*` option
@@ -517,6 +579,7 @@ export function chartModelToApexOptions(
       labels: model.categories,
       ...title,
       ...userApex,
+      ...dataLabels,
       ...escaped,
       chart,
     };
@@ -535,7 +598,10 @@ export function chartModelToApexOptions(
         }))
       : model.series.map((s) => ({ name: s.name, data: s.data as (number | null)[] }));
 
-  const xaxis = { categories: model.categories, ...userApex.xaxis };
+  // A dense category axis labels an evenly spaced sample. Not on a horizontal bar, whose x axis
+  // is the value axis.
+  const sampled = dense && type !== 'bar' ? { tickAmount: DENSE_CHART_TICKS } : {};
+  const xaxis = { categories: model.categories, ...sampled, ...userApex.xaxis };
   // 'column' is the default (vertical); 'bar' flips to horizontal. Deep-merge so a caller's
   // `plotOptions` (e.g. bar.borderRadius) does not drop the horizontal flag.
   const plotOptions =
@@ -560,6 +626,7 @@ export function chartModelToApexOptions(
     ...userApex,
     ...(plotOptions ? { plotOptions } : {}),
     ...stroke,
+    ...dataLabels,
     ...escaped,
     chart,
     xaxis,
@@ -569,7 +636,8 @@ export function chartModelToApexOptions(
 
 /**
  * Render a {@link ChartModel} into `container` using ApexCharts and return the instance (so the
- * caller can `updateOptions`/`destroy`).
+ * caller can `updateOptions`/`destroy`). A model past {@link RenderChartOptions.maxCategories}
+ * (500 by default) draws its first categories only.
  *
  * ApexCharts is **dynamically imported** so it only loads when a chart is actually drawn (the base
  * enterprise bundle stays lean). Render into a light-DOM container (not the grid's shadow root):

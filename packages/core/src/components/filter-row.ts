@@ -9,8 +9,10 @@ import { isComposing, trackCompositions } from '../internal/ime.js';
 import { parseNumberInput } from '../internal/number-input.js';
 import { registerComponent } from '../internal/register.js';
 import { GRID_FILTER_ROW_TAG } from '../internal/tags.js';
+import { setInTopLayer, supportsPopover } from '../internal/top-layer.js';
 import type { ColumnConfiguration } from '../internal/types.js';
 import { getFilterOperandsFor } from '../internal/utils.js';
+import { viewportSize } from '../internal/viewport.js';
 import { watch } from '../internal/watch.js';
 import type { FilterExpression, FilterOperation, OperandKeys } from '../operations/filter/types.js';
 import { styles } from '../styles/filter-row/filter-row.css.js';
@@ -367,9 +369,20 @@ export default class ApexFilterRow<T extends object> extends LitElement {
   public override connectedCallback(): void {
     super.connectedCallback();
     trackCompositions();
+    // The open panel goes in the top layer, as the column menu does. Fixed
+    // coordinates there are always the viewport's, so an ancestor with a
+    // transform, filter or containment can neither move nor clip the panel.
+    // Browsers without the Popover API keep the fixed placement.
+    if (supportsPopover(this) && !this.hasAttribute('popover')) {
+      this.setAttribute('popover', 'manual');
+    }
     document.addEventListener('pointerdown', this.#handleOutsidePointer, true);
     document.addEventListener('keydown', this.#handleDocumentKey, true);
-    if (this.active) this.#listenForMoves(true);
+    if (this.active) {
+      this.#listenForMoves(true);
+      // Leaving the document hid an open panel: show it again.
+      setInTopLayer(this, true);
+    }
   }
 
   public override disconnectedCallback(): void {
@@ -394,7 +407,9 @@ export default class ApexFilterRow<T extends object> extends LitElement {
     if (!rect) return;
     // Measured, so a width the app sets in its own styles still clamps.
     const width = this.offsetWidth;
-    const viewportWidth = window.innerWidth;
+    // The viewport without its scrollbar, which `innerWidth` counts in: the
+    // panel would land under a classic one.
+    const viewportWidth = viewportSize(this.ownerDocument).width;
     let left = rect.left;
     // Clamp so the panel doesn't overflow the right edge of the viewport.
     if (left + width > viewportWidth - 8) {
@@ -413,6 +428,7 @@ export default class ApexFilterRow<T extends object> extends LitElement {
   @watch('active', { waitUntilFirstUpdate: true })
   protected async activeChanged() {
     this.#listenForMoves(this.active);
+    setInTopLayer(this, this.active);
     if (this.active) {
       this.setAttribute('data-active', '');
       this.#position();

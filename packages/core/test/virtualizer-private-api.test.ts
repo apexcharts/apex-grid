@@ -74,4 +74,66 @@ describe('virtualizer private API the rows directive relies on', () => {
     await promise;
     expect(virtualizer._layoutCompletePromise).to.equal(null);
   });
+
+  // src/components/virtualizer-scale.ts lets the body grow past upstream's
+  // host size clamp by hooking these per instance.
+  it('keeps the Virtualizer members the body scale hooks into', async () => {
+    const host = await body();
+    const virtualizer = (host as unknown as Record<symbol, Record<string, unknown>>)[
+      virtualizerRef
+    ];
+    const proto = Object.getPrototypeOf(virtualizer) as Record<string, unknown>;
+    for (const name of [
+      '_updateView',
+      '_positionChildren',
+      '_sizeHostElement',
+      '_correctScrollError',
+    ]) {
+      expect(proto[name], name).to.be.a('function');
+      expect(Object.hasOwn(virtualizer, name), `${name} hooked`).to.equal(true);
+    }
+    // The view read adds the host's own scrollTop, which is how the shift
+    // reaches the layout; the clamp is the one the scale works around.
+    expect(String(proto._updateView)).to.contain('hostElement.scrollTop');
+    expect(String(proto._sizeHostElement)).to.contain('8200000');
+    expect(String(proto._correctScrollError)).to.contain('_scrollError');
+    const finish = String(proto._finishDOMUpdate);
+    const order = ['_positionChildren', '_sizeHostElement', '_correctScrollError'].map((name) =>
+      finish.indexOf(name)
+    );
+    expect(order, 'hooks _finishDOMUpdate runs, in order').to.eql([...order].sort((a, b) => a - b));
+    expect(order[0], '_finishDOMUpdate runs them').to.be.greaterThan(-1);
+    const controller = virtualizer._scrollerController as Record<string, unknown>;
+    expect(controller.element, 'scroll controller element').to.equal(
+      (host.getRootNode() as ShadowRoot).host
+    );
+    expect(controller.correctScrollError, 'correctScrollError').to.be.a('function');
+    expect(controller.scrollLeft, 'scrollLeft').to.be.a('number');
+    expect(virtualizer._childrenPos, '_childrenPos').to.be.instanceOf(Map);
+    expect(virtualizer, '_scrollError').to.have.property('_scrollError');
+    expect((virtualizer._layout as { _overhang: number })._overhang, '_overhang').to.equal(1000);
+  });
+
+  // The scale also takes the extra row off the layout's estimate for an item
+  // past the rendered rows, per layout instance.
+  it('keeps the layout members the body scale corrects', async () => {
+    const host = await body();
+    const virtualizer = (host as unknown as Record<symbol, Record<string, unknown>>)[
+      virtualizerRef
+    ];
+    const layout = virtualizer._layout as Record<string, unknown>;
+    const proto = Object.getPrototypeOf(layout) as Record<string, unknown>;
+    expect(proto._estimatePosition, '_estimatePosition').to.be.a('function');
+    expect(Object.hasOwn(layout, '_estimatePosition'), '_estimatePosition hooked').to.equal(true);
+    // The forward estimate adds the last rendered row's size, then a row for
+    // every item from that row on: one row more than it should.
+    const estimate = String(proto._estimatePosition);
+    expect(estimate).to.contain('c.getChildSize(this._last)');
+    expect(estimate).to.contain('delta * (c.averageChildSize + c.averageMarginSize)');
+    expect(layout._first, '_first').to.be.a('number');
+    expect(layout._last, '_last').to.be.a('number');
+    const metrics = layout._metricsCache as Record<string, unknown>;
+    expect(metrics.averageChildSize, 'averageChildSize').to.be.a('number');
+    expect(metrics.averageMarginSize, 'averageMarginSize').to.be.a('number');
+  });
 });

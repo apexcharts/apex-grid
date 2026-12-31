@@ -1,4 +1,4 @@
-import { html, nothing, svg, type TemplateResult } from 'lit';
+import { html, nothing, type ReactiveController, svg, type TemplateResult } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 import { ref } from 'lit/directives/ref.js';
 import type ApexGridCell from '../components/cell.js';
@@ -14,6 +14,7 @@ import type {
   ProgressTier,
   StatusVariant,
 } from './types.js';
+import { viewportSize } from './viewport.js';
 
 const RATING_DEFAULT_MAX = 5;
 
@@ -132,6 +133,141 @@ export function getSelectOptions(column: { options?: SelectOption[] }): Normaliz
   });
 }
 
+/**
+ * The block span of the viewport where something in `cell` can be seen: the
+ * grid's scrollport less the sticky chrome over it (headers, pinned bands,
+ * paginator), within the viewport, in viewport px. `scale` is how many
+ * viewport px the grid draws one px of its layout at: other than 1 under a
+ * CSS transform that scales it.
+ */
+function visibleSpan(cell: ApexGridCell<object>): { top: number; bottom: number; scale: number } {
+  let top = 0;
+  // The viewport the cell's document shows, which a quirks-mode page reports on <body>.
+  let bottom = viewportSize(cell.ownerDocument).height;
+  let scale = 1;
+  const state = cell.state;
+  const scroller = state?.host as unknown as HTMLElement | undefined;
+  if (scroller) {
+    const box = scroller.getBoundingClientRect();
+    // The scrollport's own sizes are layout px. Its laid out height is
+    // rounded to a whole px, so a ratio this close to 1 is that rounding.
+    const ratio = scroller.offsetHeight > 0 ? box.height / scroller.offsetHeight : 1;
+    if (Math.abs(ratio - 1) > 0.01) scale = ratio;
+    const start = box.top + scroller.clientTop * scale;
+    const insets = state.navigation.scrollInsets();
+    top = Math.max(top, start + insets.top);
+    bottom = Math.min(bottom, start + scroller.clientHeight * scale - insets.bottom);
+  }
+  return { top, bottom, scale };
+}
+
+/**
+ * The `max-block-size` the stylesheet gives each select listbox, read while
+ * {@link placeSelectPopover} has not capped it.
+ */
+const styledCaps = new WeakMap<HTMLElement, number>();
+
+/**
+ * Places a select editor's listbox where it can be seen. It opens below the
+ * cell when it fits there, else on the side with more room
+ * (`data-placement="top"` opens it above), and is capped to that room so its
+ * options scroll inside it. The listbox sits in the grid's scrollport, which
+ * cannot scroll to anything past its last row, so CSS alone would leave it
+ * clipped on the last rows.
+ */
+function placeSelectPopover(popover: HTMLElement, cell: ApexGridCell<object>): void {
+  const style = getComputedStyle(popover);
+  const px = (value: string) => Number.parseFloat(value) || 0;
+  const view = visibleSpan(cell);
+  // Viewport px from here on, which a scaled grid draws its layout px at.
+  const scale = view.scale;
+  // One of the two margins is set, by placement.
+  const gap = px(style.marginBlockStart) + px(style.marginBlockEnd);
+  const padding = px(style.paddingBlockStart) + px(style.paddingBlockEnd);
+  const chrome = padding + px(style.borderBlockStartWidth) + px(style.borderBlockEndWidth);
+  // The height it takes uncapped. Capped, that comes from its options'
+  // height and the stylesheet's cap, with the cap left in place: lifting it
+  // to measure would lay the listbox out taller for a moment, which clamps
+  // how far its options are scrolled.
+  let height: number;
+  if (popover.style.getPropertyValue('max-block-size')) {
+    const styled = styledCaps.get(popover) ?? Number.POSITIVE_INFINITY;
+    height = (Math.min(popover.scrollHeight - padding, styled) + chrome) * scale;
+  } else {
+    styledCaps.set(popover, Number.parseFloat(style.maxBlockSize) || Number.POSITIVE_INFINITY);
+    height = popover.getBoundingClientRect().height;
+  }
+  const anchor = cell.getBoundingClientRect();
+  const below = view.bottom - anchor.bottom - gap * scale;
+  const above = anchor.top - view.top - gap * scale;
+  const flip = height > below && above > below;
+  const room = flip ? above : below;
+  let cap = '';
+  if (height > room) {
+    // Never shorter than one option, so a cramped grid still offers one.
+    const option = popover.querySelector<HTMLElement>('[part~="select-option"]');
+    cap = `${Math.max(Math.floor(room / scale - chrome), option?.offsetHeight ?? 0)}px`;
+  }
+  // Written only when they change: this runs every frame the grid or the
+  // page scrolls, and each write is a style change to lay out again.
+  if (flip !== (popover.getAttribute('data-placement') === 'top')) {
+    if (flip) popover.setAttribute('data-placement', 'top');
+    else popover.removeAttribute('data-placement');
+  }
+  if (popover.style.getPropertyValue('max-block-size') !== cap) {
+    if (cap) popover.style.setProperty('max-block-size', cap);
+    else popover.style.removeProperty('max-block-size');
+  }
+}
+
+/**
+ * Places a select listbox, then again (once a frame at most) while the grid
+ * or the page scrolls or the window resizes. Returns the cleanup.
+ */
+function trackSelectPopover(popover: HTMLElement, cell: ApexGridCell<object>): () => void {
+  const place = () => {
+    if (popover.isConnected) placeSelectPopover(popover, cell);
+  };
+  let frame = 0;
+  const schedule = () => {
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      place();
+    });
+  };
+  // Capturing on the window hears every scroll in the document; the grid
+  // host is listened to as well for a grid inside a shadow root, whose
+  // scroll events stop at that root.
+  const scroller = cell.state?.host as unknown as HTMLElement | undefined;
+  const capture = { capture: true, passive: true };
+  const start = () => {
+    window.addEventListener('scroll', schedule, capture);
+    window.addEventListener('resize', schedule, { passive: true });
+    scroller?.addEventListener('scroll', schedule, { passive: true });
+    place();
+  };
+  // On its first render the listbox is not in the document yet: start once
+  // the cell has rendered it. A controller's hostUpdated runs ahead of the
+  // cell's `updated`, which focuses the selected option, so that focus never
+  // scrolls the grid or the page towards where the listbox was before it
+  // moved.
+  const pending: ReactiveController = {
+    hostUpdated: () => {
+      cell.removeController(pending);
+      start();
+    },
+  };
+  if (popover.isConnected) start();
+  else cell.addController(pending);
+  return () => {
+    cell.removeController(pending);
+    cancelAnimationFrame(frame);
+    window.removeEventListener('scroll', schedule, capture);
+    window.removeEventListener('resize', schedule);
+    scroller?.removeEventListener('scroll', schedule);
+  };
+}
+
 const selectType: ColumnTypeRenderer<object> = {
   display(ctx) {
     const opts = getSelectOptions(ctx.column as { options?: SelectOption[] });
@@ -159,10 +295,17 @@ const selectType: ColumnTypeRenderer<object> = {
     // because the virtualizer applies `transform: translate` to each row,
     // which would re-anchor a `position: fixed` descendant onto the row.
     // The cell-level SCSS lifts `overflow: hidden` for select-type editing
-    // cells so the popover can extend below the cell's box.
+    // cells so the popover can extend past the cell's box, and it is placed
+    // on whichever side of the cell it can be seen (see placeSelectPopover).
+    // A re-render hands the element to a new callback, and removal hands this
+    // one `undefined`: either way the previous tracking stops first.
+    let release: (() => void) | undefined;
     const mountPopover = (el: Element | undefined) => {
+      release?.();
+      release = undefined;
       if (!el) return;
       const popover = el as HTMLElement;
+      release = trackSelectPopover(popover, ctx.parent);
       if (popover.dataset.apexFocused) return;
       popover.dataset.apexFocused = '1';
       const items = Array.from(popover.querySelectorAll<HTMLElement>('[part~="select-option"]'));

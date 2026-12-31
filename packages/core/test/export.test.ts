@@ -111,6 +111,31 @@ describe('Grid export', () => {
       expect(csv.split('\r\n')).to.have.length(data.length);
     });
 
+    it('heads a grouped column with its group, unless includeGroupHeaders: false', async () => {
+      // Two groups repeating one label: only the group tells the columns apart.
+      fx.grid.columns = [
+        { key: 'id', type: 'number', headerText: 'ID' },
+        { key: 'name', headerText: 'Value', group: 'left' },
+        { key: 'importance', headerText: 'Value', group: 'right' },
+        { key: 'active', type: 'boolean', group: 'unknown' },
+      ] as ColumnConfiguration<TestData>[];
+      fx.grid.columnGroups = [
+        { id: 'left', headerText: 'Left, first' },
+        { id: 'right', headerText: 'Right' },
+      ];
+      await fx.waitForUpdate();
+      const header = () => fx.grid.exportToCSV({ filename: '', bom: false }).split('\r\n')[0];
+      // Ungrouped columns and a group id with no entry keep their own label.
+      expect(header()).to.equal('ID,"Left, first · Value",Right · Value,active');
+      const plain = fx.grid.exportToCSV({ filename: '', bom: false, includeGroupHeaders: false });
+      expect(plain.split('\r\n')[0]).to.equal('ID,Value,Value,active');
+
+      // Without column groups the header is the labels alone.
+      fx.grid.columnGroups = undefined;
+      await fx.waitForUpdate();
+      expect(header()).to.equal('ID,Value,Value,active');
+    });
+
     it('resolves select option labels when present', async () => {
       fx.columnConfig = [
         { key: 'id', type: 'number' },

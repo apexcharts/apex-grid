@@ -24,6 +24,7 @@ import {
   type ServerQueryHost,
   serverQueryKey,
 } from './infinite-row-model.js';
+import { type KeptRecords, KeptRows, type KeptRowsHost, namedRows } from './kept-rows.js';
 
 export const SERVER_SIDE_ROW_MODEL_MODULE_ID = 'server-side-row-model';
 
@@ -194,7 +195,7 @@ export interface ServerRowsLoadFailedDetail {
 }
 
 /** The minimal grid surface the SSRM manager drives. */
-export interface ServerSideHost<T extends object> extends ServerQueryHost<T> {
+export interface ServerSideHost<T extends object> extends ServerQueryHost<T>, KeptRowsHost<T> {
   data: T[];
   /** The rows the body renders (the page slice, pinned rows excluded). */
   readonly pageItems: ReadonlyArray<T>;
@@ -299,6 +300,8 @@ export class ServerSideRowModelManager<T extends object> {
    */
   readonly #levels = new Map<string, SsrmLevel<T>>();
   readonly #expanded = new Set<string>();
+  /** The selected and expanded rows a reset keeps until a loaded block brings them back. */
+  readonly #kept = new KeptRows<T>();
   /** The level + block each placeholder row stands for. */
   #slots = new WeakMap<object, SsrmSlot<T>>();
   /** Generation token; bumped on reset so stale in-flight fetches are dropped. */
@@ -323,23 +326,26 @@ export class ServerSideRowModelManager<T extends object> {
 
   /**
    * Begin server-side mode: install the group column + load the top level. The
-   * grid then installs `pipeline`.
+   * grid then installs `pipeline`. Rows selected before the model starts are
+   * not its records, so the first load keeps none of them.
    */
   public start(): void {
     this.#savedColumns = this.host.columns;
     this.#savedColumnGroups = this.host.columnGroups;
     this.host.columns = this.#buildColumns();
     this.#lastKey = serverQueryKey(this.host);
-    this.reset();
+    this.#kept.clear();
+    this.#reload();
   }
 
   /**
-   * Tear down: restore the prior columns + column groups (the grid puts back
-   * the pipeline). Restores nothing when the manager never started (or already
-   * stopped).
+   * Tear down: drop the kept rows and restore the prior columns + column
+   * groups (the grid puts back the pipeline). Restores nothing when the
+   * manager never started (or already stopped).
    */
   public stop(): void {
     this.#seq += 1;
+    this.#kept.clear();
     this.#virtualizer?.removeEventListener('rangeChanged', this.#onRange as EventListener);
     this.#virtualizer = null;
     if (!this.#savedColumns) return;
@@ -375,13 +381,32 @@ export class ServerSideRowModelManager<T extends object> {
       for (const block of level.blocks.values()) yield* block;
   }
 
+  /**
+   * The selected and expanded rows the last reset kept that no loaded block
+   * has brought back yet (see {@link KeptRows}). Never a row of the block
+   * cache, so the grid holds each record once.
+   */
+  public keptRecords(): KeptRecords<T> {
+    return this.#kept;
+  }
+
   /** Discard the tree and reload from the top (e.g. after a server-side mutation). */
   public refresh(): void {
     this.reset();
   }
 
-  /** Reset the tree and reload the top level. */
+  /**
+   * Reset the tree and reload the top level. The cached rows selected or
+   * expanded now stay held until a loaded block brings them back (a leaf
+   * comes back once its group is expanded again), so a sort, a filter or a
+   * refresh does not drop them.
+   */
   public reset(): void {
+    this.#kept.keep(namedRows(this.host, this.#kept, () => this.cachedRecords()));
+    this.#reload();
+  }
+
+  #reload(): void {
     this.#seq += 1;
     this.#levels.clear();
     this.#expanded.clear();
@@ -546,6 +571,7 @@ export class ServerSideRowModelManager<T extends object> {
       return;
     }
     level.blocks.set(block, result.rows);
+    this.#kept.loaded(result.rows, this.host.rowId);
     if (typeof result.rowCount === 'number') level.total = result.rowCount;
     else if (bs === undefined) level.total = result.rows.length;
     else if (result.rows.length < bs) level.total = block * bs + result.rows.length;
@@ -714,6 +740,7 @@ export class ServerSideRowModelManager<T extends object> {
       <button
         part="ssrm-toggle"
         type="button"
+        tabindex="-1"
         aria-label=${
           meta.expanded
             ? this.host.localize('grouping.collapseGroup')
@@ -747,6 +774,12 @@ export class ServerSideRowModelManager<T extends object> {
     </span>`;
   }
 }
+
+/** The enterprise grid's server-side group toggles, as the ARIA controller sees its host. */
+type ServerGroupToggles = {
+  expandServerGroup?(path: string[]): void;
+  collapseServerGroup?(path: string[]): void;
+};
 
 /**
  * Supplies `aria-level` / `aria-expanded` to server-side group rows through the
@@ -785,7 +818,16 @@ class ServerSideAriaController<T extends object>
   public describeRow(row: T): RowAria | null {
     const meta = this.hierarchical ? getServerRowMeta(row) : undefined;
     if (!meta) return null;
-    return { level: meta.depth + 1, expanded: meta.group ? meta.expanded : undefined };
+    if (!meta.group) return { level: meta.depth + 1 };
+    // The keyboard's expand path (Alt+ArrowDown / Alt+ArrowUp): the chevron
+    // in the group cell is out of the tab order.
+    const host = this.host as GridHost<T> & ServerGroupToggles;
+    return {
+      level: meta.depth + 1,
+      expanded: meta.expanded,
+      setExpanded: (expanded) =>
+        expanded ? host.expandServerGroup?.(meta.path) : host.collapseServerGroup?.(meta.path),
+    };
   }
 }
 

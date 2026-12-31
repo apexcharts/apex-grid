@@ -1,6 +1,7 @@
 import type { ReactiveController } from 'lit';
 import { PIPELINE } from '../internal/constants.js';
 import { type KeyedFlipEntry, playKeyedFlip, settleRowsForFlip } from '../internal/flip.js';
+import { isTouchPointer, TouchHold, TouchPanBlocker } from '../internal/touch-hold.js';
 import type { GridHost } from '../internal/types.js';
 import type { SortExpression } from '../operations/sort/types.js';
 import SortDataOperation from '../operations/sort.js';
@@ -71,6 +72,17 @@ export interface RowGhostState {
   cells: ReadonlyArray<RowGhostCell>;
 }
 
+/** A pressed row, armed for a pointer drag that has not necessarily engaged. */
+interface PendingRowDrag<T> {
+  data: T;
+  getGhost: () => RowGhostInit | null;
+  startX: number;
+  startY: number;
+  pointerId: number;
+  /** A touch press in whole-row mode, waiting for its long press. */
+  hold: TouchHold | null;
+}
+
 /**
  * Reactive controller backing row drag-reorder and a manual row order.
  *
@@ -132,15 +144,10 @@ export class RowReorderController<T extends object> implements ReactiveControlle
    * host** (a stable element), not the row, so a live-swap that recycles the
    * source row's DOM can't tear the drag down mid-gesture.
    */
-  #pending: {
-    data: T;
-    getGhost: () => RowGhostInit | null;
-    startX: number;
-    startY: number;
-    pointerId: number;
-  } | null = null;
+  #pending: PendingRowDrag<T> | null = null;
 
   constructor(protected host: GridHost<T>) {
+    this.#panBlocker = new TouchPanBlocker(this.#hostElement, () => this.#pending?.hold);
     this.host.addController(this);
   }
 
@@ -149,11 +156,32 @@ export class RowReorderController<T extends object> implements ReactiveControlle
     return this.host as unknown as HTMLElement;
   }
 
-  public hostConnected() {}
+  public hostConnected() {
+    this.#listenTouchPan();
+  }
+
+  /** Whole-row mode may be switched on or off by any update. */
+  public hostUpdated() {
+    this.#listenTouchPan();
+  }
 
   /** A grid detached mid-drag ends the gesture, so no frozen ghost stays behind. */
   public hostDisconnected() {
     this.#endPointer();
+  }
+
+  /** Holds the touch moves of an armed whole-row press (see {@link #listenTouchPan}). */
+  readonly #panBlocker: TouchPanBlocker;
+
+  /**
+   * In whole-row mode every row is a drag surface, and a finger swipe on it
+   * must still scroll, so a touch drag starts after a long press and then
+   * cancels the touch moves. Only a grid in whole-row mode carries the
+   * blocker (the grip of handle mode claims its gestures with
+   * `touch-action: none`).
+   */
+  #listenTouchPan() {
+    this.#panBlocker.listen(this.enabled && !this.handleMode);
   }
 
   /** Whether row reordering is enabled at the grid level. */
@@ -369,13 +397,22 @@ export class RowReorderController<T extends object> implements ReactiveControlle
   public armPointerDrag(data: T, getGhost: () => RowGhostInit | null, event: PointerEvent): void {
     const pinned = this.host.pinnedRows;
     if (!this.enabled || pinned.top.includes(data) || pinned.bottom.includes(data)) return;
-    this.#pending = {
+    // A second finger replaces the press, so the first one's hold must not arm.
+    this.#pending?.hold?.cancel();
+    const pending: PendingRowDrag<T> = {
       data,
       getGhost,
       startX: event.clientX,
       startY: event.clientY,
       pointerId: event.pointerId,
+      hold: null,
     };
+    // A finger on a whole row may be starting a scroll: it drags only after a
+    // long press. The grip of handle mode drags at once, as with a mouse.
+    if (!this.handleMode && isTouchPointer(event)) {
+      pending.hold = new TouchHold(event, () => this.#engage(pending));
+    }
+    this.#pending = pending;
     const host = this.#hostElement;
     host.addEventListener('pointermove', this.#onHostPointerMove);
     host.ownerDocument.addEventListener('pointerup', this.#onPointerUp, true);
@@ -390,22 +427,35 @@ export class RowReorderController<T extends object> implements ReactiveControlle
       this.#endPointer();
       return;
     }
+    const phase = pending.hold?.move(event);
+    // A finger that moves before the long press arms is panning: the browser
+    // scrolls the grid, and the press is no drag. Armed, the drag is engaged.
+    if (phase === 'pan') this.#endPointer();
+    if (phase === 'pan' || phase === 'wait') return;
     if (!this.dragging) {
       const dx = event.clientX - pending.startX;
       const dy = event.clientY - pending.startY;
       if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
-      // Capture on the stable host so moves keep arriving even when the cursor
-      // leaves the grid, and so the source row reflowing can't drop the pointer.
-      try {
-        this.#hostElement.setPointerCapture(pending.pointerId);
-      } catch {
-        /* a synthetic pointer id may not be capturable; hit-testing still works */
-      }
-      this.startDrag(pending.data, this.#ghostAtEngage(pending) ?? undefined);
+      this.#engage(pending);
     }
     this.moveGhost(event.clientX, event.clientY);
     this.dragOver(event.clientY);
   };
+
+  /**
+   * Engages the drag: past the mouse threshold, or when a touch long press
+   * arms (the ghost then lifts under the resting finger).
+   */
+  #engage(pending: PendingRowDrag<T>): void {
+    // Capture on the stable host so moves keep arriving even when the cursor
+    // leaves the grid, and so the source row reflowing can't drop the pointer.
+    try {
+      this.#hostElement.setPointerCapture(pending.pointerId);
+    } catch {
+      /* a synthetic pointer id may not be capturable; hit-testing still works */
+    }
+    this.startDrag(pending.data, this.#ghostAtEngage(pending) ?? undefined);
+  }
 
   /**
    * The ghost snapshot for an engaging drag, taken from the row element that
@@ -426,13 +476,18 @@ export class RowReorderController<T extends object> implements ReactiveControlle
   }
 
   #onPointerUp = (event: PointerEvent): void => {
-    if (event.pointerId === this.#pending?.pointerId) this.#endPointer();
+    const pending = this.#pending;
+    if (event.pointerId !== pending?.pointerId) return;
+    this.#endPointer();
+    // A still long press is no drag: the context menu it held back opens now.
+    if (event.type === 'pointerup') pending.hold?.release();
   };
 
   /** Tears down an armed or engaged pointer gesture. */
   #endPointer(): void {
     const pending = this.#pending;
     if (pending) {
+      pending.hold?.cancel();
       const host = this.#hostElement;
       host.removeEventListener('pointermove', this.#onHostPointerMove);
       host.ownerDocument.removeEventListener('pointerup', this.#onPointerUp, true);

@@ -6,10 +6,12 @@ import { live } from 'lit/directives/live.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { captureRowGhost, type RowGhostInit } from '../controllers/row-reorder.js';
 import { gridStateContext, type StateController } from '../controllers/state.js';
+import { brand } from '../internal/brand.js';
 import type { PresentedRow } from '../internal/feature-module.js';
 import { cancelFlips, FLIP_ID_Y, hasFlipsInFlight } from '../internal/flip.js';
 import { registerComponent } from '../internal/register.js';
 import { GRID_ROW_TAG } from '../internal/tags.js';
+import { pressOwned } from '../internal/touch-hold.js';
 import type { ActiveNode, ColumnConfiguration, Keys } from '../internal/types.js';
 import { getPinEdge } from '../internal/utils.js';
 import { styles } from '../styles/body-row/body-row.css.js';
@@ -319,16 +321,11 @@ export default class ApexGridRow<T extends object> extends LitElement {
       // a cell interaction, and suppress native text/element drag-selection.
       event.preventDefault();
       event.stopPropagation();
-    } else {
-      // Whole-row mode: a drag begins anywhere except an interactive sub-part
-      // (editor, checkbox, button).
-      const target = path[0];
-      if (
-        target instanceof Element &&
-        target.closest?.('input, button, a, select, textarea, [data-apex-editor]')
-      ) {
-        return;
-      }
+    } else if (pressOwned(path, this)) {
+      // Whole-row mode: a drag begins anywhere except on what keeps its press
+      // (a checkbox, a button, a link, editable content, an open editor),
+      // by the rule the header and range drags follow.
+      return;
     }
 
     // The controller snapshots the ghost the instant the drag engages, seeded
@@ -544,6 +541,12 @@ export default class ApexGridRow<T extends object> extends LitElement {
     </div>`;
   }
 
+  /**
+   * The expansion column's chevron. Out of the tab order, like the selection
+   * checkbox: the grid body is a single tab stop, and a stop per row would
+   * make Tab walk every row. The keyboard expands a row with Alt+ArrowDown
+   * and collapses it with Alt+ArrowUp (see NavigationController).
+   */
   protected renderExpansionToggle(colindex: number) {
     const expansion = this.state?.expansion;
     if (!expansion?.showToggleColumn) return nothing;
@@ -563,6 +566,7 @@ export default class ApexGridRow<T extends object> extends LitElement {
       <button
         type="button"
         part="expansion-toggle"
+        tabindex="-1"
         aria-label=${
           expanded ? this.state.localize('row.collapse') : this.state.localize('row.expand')
         }
@@ -684,10 +688,11 @@ export default class ApexGridRow<T extends object> extends LitElement {
         if (this.data === record) input.checked = selection.isSelected(record);
         // A rejected row that was still selected loses its checkbox once
         // deselected. Keep focus in its cell rather than letting it fall to
-        // the body, where the grid's keys no longer reach.
+        // the body, where the grid's keys no longer reach, unless the grid
+        // put focus on the row already (a click on the box does).
         if (!focused || !cell) return;
         await this.updateComplete;
-        if (input.isConnected) return;
+        if (input.isConnected || (this.renderRoot as ShadowRoot).activeElement) return;
         cell.tabIndex = -1;
         cell.addEventListener('blur', () => cell.removeAttribute('tabindex'), { once: true });
         cell.focus({ preventScroll: true });
@@ -719,12 +724,15 @@ export default class ApexGridRow<T extends object> extends LitElement {
     // still-selected one keeps its checkbox so it can be deselected. `live`
     // checks against the box itself: a click flips it before the binding
     // knows, so a row re-bound in the same render to a record with the old
-    // binding value would otherwise keep the clicked state.
+    // binding value would otherwise keep the clicked state. The box is out
+    // of the tab order (the body is one tab stop); Space on the row's cells
+    // toggles it.
     const checkbox =
       this.selected || selection.isSelectable(this.data)
         ? html`<input
           type="checkbox"
           part="selection-checkbox"
+          tabindex="-1"
           aria-label=${this.state.localize('row.select')}
           .checked=${live(this.selected)}
           @click=${handleClick}
@@ -819,6 +827,8 @@ export default class ApexGridRow<T extends object> extends LitElement {
     `;
   }
 }
+
+brand(ApexGridRow, 'row');
 
 declare global {
   interface HTMLElementTagNameMap {

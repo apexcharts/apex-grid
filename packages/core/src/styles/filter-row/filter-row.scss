@@ -10,13 +10,21 @@ $accent: var(--cell-active-border-color, var(--_ag-header-text-active, var(--_ag
 $chip-text: var(--_ag-header-text-active, var(--_ag-brand-strong));
 
 // Hidden by default; becomes a fixed-position floating panel when [data-active]
-// is set by the component's activeChanged() watcher.
+// is set by the component's activeChanged() watcher. The open panel is a manual
+// popover in the top layer, so these coordinates are the viewport's whatever
+// its ancestors are. The box, margin and colours below drop the UA popover
+// style (centred, bordered, Canvas colours), which applies while closed too.
 :host {
     display: none;
     position: fixed;
-    top: var(--fp-top, 0);
-    left: var(--fp-left, 0);
+    inset: var(--fp-top, 0) auto auto var(--fp-left, 0);
     inline-size: rem(240px);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: visible;
+    background: none;
+    color: inherit;
     z-index: calc(var(--z-index-base) + 20);
 }
 

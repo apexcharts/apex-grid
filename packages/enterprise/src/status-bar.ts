@@ -9,7 +9,7 @@ import {
   type ReactiveControllerHost,
 } from 'lit';
 import { property, state } from 'lit/decorators.js';
-import { OverlayTheme } from './features/carry-theme.js';
+import { OverlayTheme, overlayControlStyles } from './features/carry-theme.js';
 import {
   RANGE_CHANGED_EVENT,
   type RangeChangedDetail,
@@ -99,6 +99,7 @@ export class ApexGridStatusBar extends LitElement {
   }
 
   public static override styles = css`
+    ${overlayControlStyles}
     :host {
       display: block;
       box-sizing: border-box;

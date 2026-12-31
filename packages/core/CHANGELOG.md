@@ -19,6 +19,58 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
   `window.Apex.license`, keeps it quiet, and so does a detail grid inside a
   keyless `apex-grid-enterprise`, which shows its own trial watermark.
 - `apex-commons` (`^0.13.0`) is now a runtime dependency.
+- Alt+ArrowDown and Alt+ArrowUp expand and collapse the active row: a
+  detail row (also with its open panel focused), a tree parent, or a row a
+  feature module renders with an expand state. See the Fixed entry on tab
+  stops below.
+- The `includeGroupHeaders` export option (default `true`). Set it to
+  `false` to export grouped columns under their own labels only, as before
+  (see Changed).
+- Locale keys `editor.invalidNumber` ("Enter a valid number") and
+  `chart.truncated` ("Showing the first {shown} of {total} categories"),
+  with Spanish translations in `esLocale`.
+- For feature modules, on the unstable `apex-grid/internal` entry (no semver
+  guarantee): `isApexGrid`, which recognizes the grid from any copy of the
+  package; `setExpanded` on `PresentedRow` and `RowAria`; `onActiveChange`
+  (with the `ActiveChangeSource` type) and `focusingRow` on the navigation
+  controller and `redecorate` on the state controller; and the
+  `viewportSize`, `setInTopLayer`, `supportsPopover`, `isTouchPointer`,
+  `TouchHold`, `TouchPanBlocker`, `pressOwned`, `readRowId`, `sameNode` and
+  `resolveExportHeaders` (the header row CSV and XLSX export share)
+  helpers.
+- A protected `selectionRecords()` hook for subclasses: the records the
+  selection and the expanded rows may still name after `data` changes. It
+  defaults to `historyRecords()`; undo, the pins and the manual row order
+  keep matching against `historyRecords()`. `apex-grid-enterprise` uses it
+  to keep the selected and expanded rows of a server row model across a
+  reload.
+
+### Changed
+- Grouped columns export with their group's label first. CSV export of a
+  grid with column groups wrote only each column's own label, so columns
+  that share a label under different groups could not be told apart. A
+  grouped column's header now reads `Address · City`. Grids without column
+  groups export as before, and `includeGroupHeaders: false` restores the
+  old headers.
+- `rowSelected` fires, with no `rowSelecting` before it (there is nothing to
+  cancel), when replacing `grid.data` deselects rows that left the data.
+  See the Fixed entry on selection below.
+- Alt+ArrowDown and Alt+ArrowUp no longer move the active cell. They expand
+  and collapse a row that can expand, and do nothing on one that cannot.
+- On a touch screen, dragging a reorderable header or a row in whole-row
+  reorder mode starts after a press and hold of about a third of a second.
+  Before, a finger could not drag them at all (see Fixed).
+- `rowId` may return `null` or `undefined` for a row that has no id yet,
+  such as an unsaved draft, and its type now allows that (`GetStateOptions`
+  and `SetStateOptions` too). Such a row, or one for which `rowId` throws,
+  matches only as the same object, and `getState` leaves it out of its id
+  refs. Rows may share an id: a row the grid still holds stays itself.
+- In whole-row reorder mode (`rowReordering: { handle: false }`), a press on
+  editable content in a cell template (`contenteditable`) or anywhere in an
+  open cell editor no longer starts a row drag; it places the caret and
+  selects text, as it already did on a reorderable header. An `<a>` with no
+  `href` is not a link and no longer keeps the row from dragging. Inputs,
+  buttons, selects, textareas and links keep their presses as before.
 
 ### Fixed
 - Pinned rows can be reached with the keyboard. Before, arrow keys,
@@ -92,6 +144,144 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
   The body now takes everything from `virtualize.js`, so there is one copy
   however the package is bundled. Installs through npm and a bundler were
   not affected.
+- Replacing `grid.data` no longer leaves a phantom selection. Selected rows
+  that were not in the new data stayed in `selectedRows`, kept the header
+  checkbox indeterminate and were still written by a `source: 'selected'`
+  export, while `getState()` left them out. A refresh that handed back
+  copies of the selected records cleared the ticks on screen but not in
+  `selectedRows`, and with `rowId` set, ticking such a row again listed it
+  twice (in `selectedRows`, `getState()`, the live region count and the
+  export). The selection now follows the data the way row pins and the
+  manual order do. A row still in the new data stays selected as itself.
+  With `rowId`, a selected row that left carries onto the new record with
+  its id; rows that share an id, or have none yet (unsaved drafts), are
+  never mistaken for one another, and a `rowId` that throws or returns
+  `null` or `undefined` for a row only means that row has no id. Without
+  `rowId`, a row that left is deselected and a copy counts as a new row. The
+  Shift+click anchor follows its row. Rows that leave are reported once by
+  `rowSelected`, and the live region announces the new count. With `rowId`,
+  assigning `selectedRows`, or calling `selectRow`, `deselectRow` or
+  `toggleRowSelection`, with row objects from before a refresh acts on the
+  records they stand for, so a controlled `selectedRows` (such as the React
+  wrapper's prop) still holding the old objects is no change and fires no
+  events, also when the new data and the old value arrive in the same
+  render.
+- With `rowId` set, replacing `grid.data` with copies of the records keeps
+  their detail panels and tree parents open. Before, every expanded row
+  collapsed on such a refresh, because expansion matched rows by object
+  only. `expandedRows`, `expandRow`, `collapseRow` and `toggleRowExpansion`
+  take row objects from before a refresh the same way selection does.
+- The selection checkbox, the expansion chevron and the tree chevron are no
+  longer tab stops of their own. Each rendered row added one, so Tab walked
+  the rows one by one through the whole data set (the body scrolling and
+  rendering more rows as it went), and Shift+Tab back into the grid landed
+  on the last rendered checkbox or chevron rather than the active cell. One
+  Tab from the active cell now leaves the grid (unless an open detail panel
+  holds a control, which Tab reaches first), and Shift+Tab comes back to
+  it. The same actions are reached from the active cell: Space selects the
+  row, as before, and Alt+ArrowDown / Alt+ArrowUp expand and collapse it,
+  while the plain arrows keep moving between cells. A click on a checkbox or
+  chevron makes its row active and puts focus on the row's cell. Before,
+  focus stayed on the control, where the arrow keys did nothing.
+- A grid handles clicks, keys and pointer drags when another copy of
+  `apex-grid` on the page registered the row and cell elements first. That
+  happens with the community bundle loaded before the enterprise one, or
+  with a CDN's per-entry builds when `apex-grid` or `apex-grid/define` loads
+  first. The grid told its elements apart by class, which never matched the
+  other copy's: clicks did not activate cells, the arrow keys stopped after
+  the first press, and a click in a nested detail grid moved the master's
+  cursor, all without a console message. The grid now recognizes its rows
+  and cells from any copy.
+- Rows past about 8.2 million pixels of body height (about 227,000 rows at
+  the default row height, fewer with expanded detail rows or wrapped text)
+  could not be reached: scrolling stopped short of the end, and Ctrl+End
+  left focus on the grid body without showing the last row. The body now
+  scrolls through every row with any number of rows. Wheel, keyboard and
+  touch scrolling move the rows exactly as far as they scroll, the
+  scrollbar spans all rows from the first to the last, a scrollbar drag or
+  a `scrollTop` set by a script that moves far lands on the same rows
+  wherever it starts from, a shorter scroll by a script (`scrollTop +=`,
+  `scrollBy`) moves the rows the way it went and about as far (on bodies of
+  millions of rows, one of more than a few thousand pixels moves them
+  further, in proportion to the scrollbar), and Ctrl+End, Page Down, Tab
+  after an edit that sorts the row far away and every other keyboard move
+  reach and focus their row. A grid
+  sized to its rows (`height: auto`, scrolled by the page) still stops at
+  the browser's limit, as the README's sizing step says: give it a bounded
+  height.
+- With `scroll-behavior: smooth` on the grid (for example from a page-wide
+  `* { scroll-behavior: smooth }` rule), Ctrl+End, Ctrl+Home and other
+  keyboard moves to rows far outside the view stopped short of the row, so
+  focus never reached it. The grid now scrolls there at once.
+- The toolbar fits narrow grids. The search field could not shrink below
+  the native input's own width (about 190 to 220px depending on the
+  browser) and the toolbar never wrapped, so on a phone or in a narrow pane
+  the action buttons and the export menu ran past the edge of the grid. The
+  search now shrinks, and when the search and the actions no longer fit side
+  by side, the actions move to a second row under the search, aligned to the
+  end, in both text directions and with long translated labels. Wide grids
+  look as before.
+- Column reorder, column resize and whole-row reorder work with a finger.
+  The browser took every finger drag on a header, a resize handle or a row
+  for a scroll and cancelled it after a move or two, and the 3px resize
+  handle could not be seen without hover. The resize handle now drags at
+  once; on a coarse pointer it has a 16px touch target and its bar is always
+  shown, and resizable headers move their trailing button inward so the
+  handle never takes its taps. A header (with `columnReordering`) or a row
+  (with `rowReordering: { handle: false }`) drags after a press and hold of
+  about a third of a second, and the grid does not scroll until the finger
+  lifts. A quick swipe still scrolls, a second finger hands the gesture back
+  to the browser (a pinch zooms), and a hold that lifts without moving drags
+  nothing; with a context menu module (the enterprise grid's), its menu
+  opens as the finger lifts where the platform fires a long-press menu
+  (Android, not iOS). A pen on a desktop graphics tablet drags at
+  once, like a mouse; on a touch screen it holds like a finger. Mouse input
+  and the handle-mode grip work as before.
+- The filter panel and the column and row drag ghosts stay in place inside
+  a transformed, filtered or contained ancestor (a `transform` such as the
+  usual `translate(-50%, -50%)` modal centring, `filter`, `backdrop-filter`,
+  `will-change: transform`, `perspective`, `contain: paint`). They were
+  placed in viewport coordinates but positioned against such an ancestor, so
+  they were offset and clipped by it: in a centred modal or a slide-in
+  drawer the filter panel opened off screen. They are now shown in the top
+  layer, like the column menu. Keyboard, focus and Escape work as before,
+  also inside a modal `<dialog>`. Browsers without the Popover API keep the
+  previous placement.
+- In Firefox, the number and currency cell editors no longer erase the cell.
+  Firefox's number input accepts any character, and text it cannot read as
+  a number ("1,200", "$1200", "12k", typed or pasted) was taken as a clear:
+  Enter, Tab, a click away or `commitEdit()` saved `null` and fired
+  `cellValueChanged` with no warning. Now the editor stays open with an
+  "Enter a valid number" error (`editor.invalidNumber`), the editor and the
+  cell are marked `aria-invalid`, every commit is refused until the text
+  reads as a number, and Escape cancels. In row mode the row cannot be
+  committed around it. If the row scrolls away and back, the new editor
+  shows the cell's value and the text is dropped. An empty field still
+  clears the cell to `null`. In Chromium and WebKit a lone `-`, `.` or `e`
+  now gets the same error instead of clearing the cell.
+- The built-in text and number cell editors carry `aria-invalid` while
+  their cell shows a validation error, so the focused field itself reads as
+  invalid, not only the cell around it.
+- The select editor's list of options opens where it can be seen. It always
+  opened below the cell inside the grid's scroll area, so on the last rows
+  of a scrolled or short grid it was cut off and no option could be chosen.
+  It now opens above the cell when there is no room below, keeps clear of
+  the header, pinned rows and paginator, is capped to the space it has (its
+  options scroll), and moves again if the grid or the page scrolls or the
+  window resizes while it is open, keeping how far its options are
+  scrolled. It measures the real viewport also on a page without a doctype
+  (quirks mode), and the grid's drawn size inside a scaled ancestor
+  (`transform: scale()`).
+- The filter panel of a column at the right edge of the window no longer
+  opens under the page's vertical scrollbar. It kept 8px from the edge of
+  the window, which a classic scrollbar covers (Windows, or macOS set to
+  always show scrollbars); it now keeps 8px from the scrollbar.
+- With row recycling on (the default), an editor still open when its row
+  scrolls out of view (for example one holding a value a validator refused,
+  with focus still in it) no longer pulls the grid back to that row when the
+  row comes back just outside the view, in Chrome, Edge and Safari. The
+  editor took focus again before the row had moved into place, and the
+  browser scrolled the grid along with it.
 
 ## [5.3.0] - 2026-12-04
 

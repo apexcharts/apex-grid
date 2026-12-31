@@ -381,7 +381,24 @@ describe('Selectable rows (isRowSelectable)', () => {
       await nextFrame();
       expect(TDD.grid.selectedRows).to.deep.equal([]);
       // The checkbox is gone; focus must not fall to the body, or Escape,
-      // Tab and the arrow keys stop reaching the grid.
+      // Tab and the arrow keys stop reaching the grid. It lands on the row's
+      // cell, the body's tab stop, where the arrow keys carry on.
+      const rowRoot = TDD.rowFor(row).renderRoot as ShadowRoot;
+      for (let i = 0; i < 10 && rowRoot.activeElement?.localName !== 'apex-grid-cell'; i++) {
+        await nextFrame();
+      }
+      expect(document.activeElement, 'focus stays in the grid').to.equal(TDD.grid);
+      expect(rowRoot.activeElement?.localName).to.equal('apex-grid-cell');
+    });
+
+    it('a change with no click keeps focus in the row once the box is gone', async () => {
+      const box = TDD.checkbox(row)!;
+      box.focus();
+      box.checked = false;
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+      await TDD.waitForUpdate();
+      await nextFrame();
+      expect(TDD.grid.selectedRows).to.deep.equal([]);
       expect(document.activeElement, 'focus stays in the grid').to.equal(TDD.grid);
       const rowRoot = TDD.rowFor(row).renderRoot as ShadowRoot;
       expect(rowRoot.activeElement).to.equal(TDD.selectionCell(row));

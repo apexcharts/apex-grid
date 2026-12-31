@@ -9,6 +9,23 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 Ships with apex-grid 5.3.1 and requires it (`^5.3.1`; the dependency floor is
 raised when the release is prepared, once core's version is 5.3.1).
 
+### Added
+- Touch range selection: press and hold a cell for about a third of a second
+  to anchor a range, then drag to extend it (the grid scrolls at its edges).
+  A hold that lifts without moving keeps the one-cell range and opens the
+  context menu where the platform fires a long-press one. The pressed cell
+  takes focus, so a hardware keyboard's arrows and Ctrl/Cmd+C act on the
+  range right away. Before, touch had no way to select more than one cell.
+- `maxCategories` on `<apex-grid-chart>` (attribute `max-categories`) sets
+  how many categories a chart panel draws, and
+  `ApexGridChart.defaultMaxCategories` sets it for every panel that sets
+  none, including the dialogs the grid opens. Both default to 500, and
+  `Infinity` draws every category. `RenderChartOptions.maxCategories` does
+  the same for `renderChart()`, `createRangeChart()` and
+  `chartModelToApexOptions()`, and `limitChartModel()` and
+  `DEFAULT_MAX_CHART_CATEGORIES` are exported. The panel's notice has a
+  `notice` part.
+
 ### Changed
 - `ApexGridEnterprise.setLicense` and `ApexGrid.setLicense` set the same
   page-wide key, so one call covers the community and enterprise grids. An
@@ -16,8 +33,197 @@ raised when the release is prepared, once core's version is 5.3.1).
   its trial watermark already says it needs a Premium key.
 - `apex-commons` moves to `^0.13.0`, the range apex-grid uses, so an app
   installs one copy.
+- `renderChart()`, `createRangeChart()` and `chartModelToApexOptions()` draw
+  at most 500 categories by default, and past 100 categories they label an
+  evenly spaced sample of the category axis and leave data labels off
+  unless `apexOptions` turns them on. Pass `maxCategories: Infinity` to draw
+  every category as before.
+- Pivot CSV and XLSX exports name each value column's pivot value first
+  (`Engineering · Salary (Sum)`), and XLSX export follows the core
+  `includeGroupHeaders` option like CSV (see Fixed).
+- With range selection on (the default), a long press on a cell opens the
+  Android context menu as the finger lifts rather than mid-press, since the
+  same press can start a range drag.
+- The chart panel's Format and Data popovers close on a click, tap or
+  right-click outside them (they stay open while the chart dialog is dragged
+  or resized) and when focus moves into another floating panel, such as a
+  second chart opened with Alt+F1 or the Ask AI panel. Before, they closed
+  only from their own button or Escape.
+- Where the browser supports the Popover API, the context menu sits inside
+  an empty `[data-apex-overlay]` element instead of directly on the page's
+  `<body>`, and so do the chart and Ask AI panels of a grid inside a modal
+  dialog or popover. That element puts them in the top layer, and page CSS
+  for the page's own popovers (`[popover]`, `:popover-open`,
+  `[popover]::backdrop`) reaches only it. A chart's Format, Data and Export
+  popovers each sit inside such an element within the panel, in every
+  browser. App CSS that reaches any of them with a child combinator
+  (`body > .apex-grid-context-menu`, `[part="format"] > [part="format-menu"]`)
+  needs a descendant selector (`body .apex-grid-context-menu`). A panel the
+  app removes with `remove()` takes its element with it.
 
 ### Fixed
+- Range selection follows keyboard navigation. Arrows, Home/End, Page
+  Up/Down, Ctrl/Cmd+Home/End and Tab out of an editor moved the active cell
+  and focus but left the range on the last clicked cell, so Ctrl/Cmd+C
+  copied that cell and Ctrl/Cmd+V or `pasteText` overwrote it, even when it
+  was scrolled out of view. The range now collapses onto the new active
+  cell, with one `apex-range-changed` as a click gives, and `aria-selected`
+  follows it; holding an arrow key redraws only the cell the range leaves
+  and the cell it reaches. Moving onto a pinned row or a detail panel clears
+  it. With nothing selected, copy, paste, `pasteText` and `fillTo` start
+  from the active cell, and a body cell taking focus with no range (Tab back
+  into the grid) seeds one there. A click on a row's selection checkbox,
+  expansion chevron or group toggle moves the active cell to that row but
+  keeps the range.
+- A touch scroll that started on a cell replaced the range and moved the
+  active cell. Phones fire `pointerdown` before the browser knows the
+  gesture is a pan, and the grid applied it at once, so a chart bound to the
+  selection re-charted one cell and an open editor was left behind. A tap
+  now selects the cell with one `apex-range-changed`; a pan changes neither
+  the selection nor the active cell and fires no event. A long press in an
+  open cell editor, or on a link or control in a cell, keeps the browser's
+  own long-press menu, and a two-finger pinch zooms the page. A pen on a
+  desktop graphics tablet drag-selects and drags the fill handle like a
+  mouse. Mouse presses are unchanged.
+- A grid inside a modal `<dialog>` (opened with `showModal()`) or an open
+  popover could not use its context menu, header column menu, chart and Ask
+  AI dialogs, Create chart button or charted-range outline. They were added
+  to the page behind the dialog, where clicks and typing never reached
+  them, and Escape closed the host dialog while leaving an open chart on the
+  page. They now open inside that dialog or popover, above it (also when the
+  dialog has a transform). Escape closes only the panel or menu, and closing
+  the dialog closes them.
+- The floating Create chart button stayed pinned to the top of the window
+  once the grid scrolled out of view, over the page's own header, and jumped
+  to the top-left corner when the grid was hidden in a tab, where it took
+  clicks meant for the page. It now hides while the grid is scrolled away
+  (on the page or in a scrolling pane), hidden (also by an ancestor's
+  `visibility: hidden`), showing too little of its body to hold it, or
+  covered by a fixed bar of the page, and comes back with the grid. The
+  charted-range outline and handle follow the same rule (they also hide
+  when only the grid's toolbar or header is in view, instead of being drawn
+  over them), and both follow a
+  resize, a hidden tab shown again, a toolbar that wraps or a row pinned
+  without waiting for a scroll.
+- The floating Create chart button sat on the paginator's Next and Last
+  page buttons, so paging opened a chart instead, and it appeared after a
+  click on a single text cell, which has nothing to chart. It now sits in
+  the lower-right corner of the visible grid body, clear of the paginator, a
+  pinned-bottom band and the scrollbar, and appears only for a range of more
+  than one cell or a single number. Alt+F1 follows the same rule.
+- On a page without a doctype (quirks mode), the Create chart button and
+  the chart dialog's drag and resize limits stay inside the visible window.
+- On a left-to-right page with a wide gutter before the grid (for example a
+  large `padding-left` on the body), a long custom context menu opened near
+  the right edge no longer shrinks into a narrow column with wrapped labels,
+  and its submenu no longer covers part of it.
+- On a page with CSS zoom (for example `html { zoom: 1.5 }`), the context
+  menu opened far from the pointer, partly off screen, and its submenu
+  opened well below the item that opened it. Both now open where they
+  should: the menu at the pointer and the submenu beside its item, in
+  left-to-right and right-to-left grids and inside a zoomed dialog. The
+  chart's Format, Data and Export popovers stay on screen under zoom as
+  well.
+- Group header chevrons, and the chevrons of expandable pivot rows and
+  server-side group rows, are no longer tab stops of their own, so Tab
+  leaves the grid in one step instead of visiting every group. A focused
+  group header expands and collapses from the keyboard: Enter and Space
+  toggle it, ArrowRight expands a collapsed group and ArrowLeft collapses an
+  expanded one (mirrored in a right-to-left grid), and Alt+ArrowDown /
+  Alt+ArrowUp expand and collapse it. Alt+ArrowDown / Alt+ArrowUp do the
+  same on the active pivot or server-side group row and open and close a
+  master-detail row. Before, none of these rows had an expand key. A click
+  on a group or detail chevron leaves focus on its row, so the arrow keys
+  keep working.
+- With another copy of `apex-grid` loaded before the enterprise bundle (the
+  community bundle first, or a CDN's per-entry builds with `apex-grid` or
+  `apex-grid/define` first), cell clicks, arrow keys and drag range
+  selection work again; before, the range stayed empty and the cursor never
+  moved. The context menu, range keys and formula reference picking also
+  tell a nested detail grid apart from the master in that case. The README
+  now recommends loading only the enterprise entry without a bundler.
+- Create chart, Ask AI and the export menu stay reachable on phones and in
+  narrow panes, where they ran past the edge of the grid (cut off at 390px,
+  hidden at 320px): the toolbar moves its actions to a second row when they
+  do not fit beside the search. A finger can reorder columns and rows with a
+  press and hold, and the filter panel and drag ghosts stay in place inside
+  transformed or contained hosts such as centred modals and drawers.
+- The chart panel's Format, Data and Export popovers were cut off by the
+  dialog or pushed off screen: in the default 460px dialog most Format
+  controls could not be seen or clicked, an inline panel on a phone opened
+  them partly off screen, and tabbing onto a hidden control scrolled the
+  dialog header out of view. They now open above the page, placed from
+  their button (below it, or above when only that side has room, flipped to
+  the other edge when that keeps them on screen), never wider than the
+  viewport and scrolling when taller than the room left. They follow the
+  button while the panel is moved or resized, the page scrolls or the window
+  resizes, in dialog and inline panels, right-to-left pages and inside a
+  modal dialog.
+- Charting a large view or range froze the page, because ApexCharts drew
+  one category per row on the main thread (Alt+F1 on 15,000 rows took 50
+  seconds, and Create chart on 20,000 rows stopped responding). A chart now
+  draws its first 500 categories and the panel says so ("Showing the first
+  500 of 15,000 categories"), so it opens in a fraction of a second. A live
+  `source="view"` panel applies the same limit on every redraw. Past 100
+  categories the category axis labels an evenly spaced sample, and data
+  labels are off (the Format popover's Data labels toggle is disabled then).
+- In Firefox, typing a number the browser could not read into the chart
+  Format popover's reference line, reference band or forecast field (60,000
+  or $5, say) cleared that setting. The setting now keeps its last value and
+  the field is marked invalid until it holds a number. Emptying the field
+  still clears it.
+- The filter builder, set filter, Ask AI panel, tool panel and status bar
+  showed white button labels on their white surface (and dark fields inside
+  it) on a page that declares `color-scheme: light dark` viewed in dark
+  mode. Their native controls now follow the light scheme of the popup they
+  sit on, and the dark scheme only while the grid hands them dark popup
+  colours (`--ag-dark-overlay`, Ignite UI dark). Light mode looks as before.
+- The infinite row model without a `rowCount` could end with a block of
+  blank rows that never loaded: the empty block it prefetches past the end
+  answered after the short last block and raised the finished count again
+  (340 rows became 400). Once the end is known, a later block can only move
+  it earlier, and a block past the end is ignored.
+- Pivot CSV and XLSX exports dropped the spanning column headers, so a pivot
+  with more than one measure or more than one `pivotOn` field exported
+  repeated, unattributable headers (`Salary (Sum), Salary (Sum)`). Each
+  value column now names its pivot value (`Engineering · Salary (Sum)`,
+  `AMER · Junior`).
+- A sort, filter, quick filter or refresh (`refreshRows()`,
+  `refreshServerSide()`) of the infinite or server-side row model keeps the
+  selected and expanded rows. Each one stays selected or expanded until a
+  loaded block brings it back: the same object keeps its checkbox and its
+  open detail panel, and with `rowId` set the selection and the expansion
+  move onto the reloaded copy with the same id, with no `rowSelected`
+  event. Before, every reload collapsed the expanded rows, and with a
+  datasource that returns new objects `selectedRows` kept the old ones, so
+  no row on screen was ticked. Without `rowId` such rows still cannot be
+  matched and stay in `selectedRows` as the old objects: set `rowId` when
+  the datasource returns new objects. A row put in `selectedRows` that
+  never came from the row model leaves the selection at the next reload or
+  rebuild and is reported by `rowSelected`, as in a client-side grid;
+  selected leaves of a collapsed server-side group stay selected.
+- Master-detail: with `rowId` set, a refresh that hands back copies of the
+  rows keeps each open detail panel open with its detail grid (rows,
+  selection and sort) instead of rebuilding and refetching it, also one
+  scrolled out of view. A row that was collapsed at the refresh, or that
+  left the data and came back, gets a fresh detail grid and a new
+  `getDetailData` call. `configureDetail` receives one context per detail
+  grid and the grid keeps it current: `context.data` is the row the detail
+  shows under, so a value written from the detail back to its master row
+  lands on the current record, and `context.rowIndex` is updated on each
+  render. A detail whose `getDetailData` call threw or rejected (also after
+  the refresh) asks again once for the reloaded copy of its row.
+- Formulas on rows that `rowId` gives no id for (unsaved drafts) stay on
+  their own row across a refresh with copies instead of collapsing onto the
+  first draft, and `getState` and `setState` with formulas no longer throw
+  when `rowId` throws for such a row; their formulas are saved by data
+  index. When the saved formulas name at least one row by id, `setState`
+  restores such a formula only onto a row that `rowId` gives no id for
+  either, so after rows were added or moved it never lands on a saved row or
+  over that row's own formula; one it cannot place is counted in the
+  `formulas: N of M row(s) could not be resolved` warning. Formulas saved
+  without a `rowId`, and a saved set whose formulas are all on drafts, still
+  restore by position.
 - Shift+Arrow range extension leaves a pinned row and an expanded row's
   detail panel to the grid's navigation. apex-grid 5.3.1 lets the keyboard
   reach pinned rows and detail panels, and names a pinned row's active cell

@@ -24,6 +24,7 @@ import {
   type GridFeatureModule,
   type GridHost,
   PIPELINE,
+  readRowId,
   type StateController,
   viewIndexer,
 } from 'apex-grid/internal';
@@ -1273,7 +1274,11 @@ export class FormulaController<T extends object> implements ReactiveController, 
    * its row: by `rowId` when the grid has one, else by object identity. A new
    * object at a formula's position (an immutable copy, a reload) takes the
    * formula only while it still holds the value the formula computed there,
-   * so reattaching never overwrites a literal the formula did not write.
+   * so reattaching never overwrites a literal the formula did not write. A
+   * row `rowId` gives no id for (an unsaved draft; see `readRowId`) moves
+   * as it would without `rowId`, onto a row that has no id either, so two
+   * such rows never trade formulas and a row with an id takes formulas by
+   * that id only.
    */
   #resync(): void {
     const previous = (this.#rows ?? []) as Array<Record<string, unknown>>;
@@ -1286,20 +1291,35 @@ export class FormulaController<T extends object> implements ReactiveController, 
       if (this.#formulaColumns.size) this.#state?.bumpDecoration();
       return;
     }
-    const rowId = this.#host.rowId as ((row: object) => string | number) | undefined;
-    const byId = rowId && new Map(rows.map((row, index) => [rowId(row), index] as const).reverse());
+    const rowId = this.#host.rowId as
+      | ((row: object) => string | number | null | undefined)
+      | undefined;
+    // The first row per id; rows with no id are left out and match below.
+    let byId: Map<string | number, number> | undefined;
+    if (rowId) {
+      byId = new Map();
+      for (let index = rows.length - 1; index >= 0; index--) {
+        const id = readRowId(rowId, rows[index]);
+        if (id !== undefined) byId.set(id, index);
+      }
+    }
     let kept: Set<object> | undefined;
     this.#settle(
       this.#store.moveRows((row, col) => {
         const old = previous[row];
         if (old === undefined) return -1;
-        if (byId) return byId.get(rowId(old)) ?? -1;
+        if (byId) {
+          const id = readRowId(rowId, old);
+          if (id !== undefined) return byId.get(id) ?? -1;
+        }
         const index = this.#indexOf(old as T);
         if (index !== undefined) return index;
         const fresh = rows[row];
+        // A row with an id takes formulas by that id only.
+        if (!fresh || (byId && readRowId(rowId, fresh) !== undefined)) return -1;
         const key = this.#letterOrder[col];
         kept ??= new Set(previous);
-        return fresh && !kept.has(fresh) && Object.is(fresh[key], old[key]) ? row : -1;
+        return !kept.has(fresh) && Object.is(fresh[key], old[key]) ? row : -1;
       }),
       true
     );

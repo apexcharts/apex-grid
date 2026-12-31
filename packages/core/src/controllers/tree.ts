@@ -71,8 +71,9 @@ export interface TreeRowMeta {
  * Expansion state is split into two sets: `expanded` for rows that have
  * backing data (keyed by reference, so it survives sort/filter), and
  * `expandedKeys` for synthesized parents (keyed by their path string). Both
- * follow a data refresh: entries whose row or path left the data are dropped,
- * and `defaultExpanded` applies only to parents not seen before.
+ * follow a data refresh: a row carries onto its new record by `rowId` when
+ * set, entries whose row or path left the data are dropped, and
+ * `defaultExpanded` applies only to parents not seen before.
  */
 export class TreeController<T extends object> implements ReactiveController {
   public expanded: Set<T> = new Set();
@@ -271,15 +272,38 @@ export class TreeController<T extends object> implements ReactiveController {
 
   /**
    * Reconciles the expansion state with replaced data. Called from the data
-   * watcher when the input array is replaced wholesale: expanded rows that
-   * left the data are dropped now, stale path keys on the next full build,
-   * and the next pass applies `defaultExpanded` to parents not seen before.
+   * watcher when the input array is replaced wholesale: expanded rows are
+   * carried through `carry` (the rows still present, and with `rowId` the
+   * new record with the id of a row that left, as for master-detail rows),
+   * or without it the rows that left the data are dropped. Stale path keys
+   * go on the next full build, and the next pass applies `defaultExpanded`
+   * to parents not seen before.
    */
-  public resetForDataChange(): void {
+  public resetForDataChange(carry?: (rows: T[]) => T[]): void {
     this.#defaultsApplied = false;
     this.#reconcilePending = true;
     this.#records = null;
-    this.expanded = retainPresent(this.expanded, this.host.data ?? []);
+    if (!carry) {
+      this.expanded = retainPresent(this.expanded, this.host.data ?? []);
+    } else if (this.expanded.size) {
+      // The usual refresh keeps every row, so the set is kept as is.
+      const rows = [...this.expanded];
+      const kept = carry(rows);
+      if (kept.length !== rows.length || kept.some((row, i) => row !== rows[i])) {
+        this.expanded = new Set(kept);
+      }
+    }
+  }
+
+  /**
+   * Whether `row` is the placeholder of a synthesized parent the tree still
+   * shows. A placeholder stays the same object for its path across a data
+   * change, so a selection or a pin naming it carries while the path lasts.
+   */
+  public holdsPlaceholder(row: T): boolean {
+    if (!this.isSynthesized(row)) return false;
+    const key = this.#meta.get(row)?.key;
+    return key !== undefined && this.#syntheticRows.get(key) === row;
   }
 
   // --- internals ---------------------------------------------------------

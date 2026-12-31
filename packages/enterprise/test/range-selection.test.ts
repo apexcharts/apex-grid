@@ -655,16 +655,23 @@ describe('Range selection', () => {
       expect(grid.getSelectionBounds()).to.eql({ top: 0, bottom: 1, left: 0, right: 2 });
     });
 
-    it('ignores arrows without Shift, so plain navigation still works', async () => {
+    it('leaves arrows without Shift to navigation, and the range follows the active cell', async () => {
       const grid = await mount();
-      grid.selectRange({ row: 1, column: 'name' });
+      (grid as unknown as { stateController: { active: unknown } }).stateController.active = {
+        column: 'amount',
+        row: 0,
+      };
+      grid.selectRange({ row: 1, column: 'name' }, { row: 2, column: 'score' });
 
       expect(extend(grid, 'ArrowDown', { shift: false }), 'not claimed').to.be.false;
-      expect(grid.getSelectionBounds(), 'range untouched').to.eql({
+      const active = (grid as unknown as { stateController: { active: unknown } }).stateController
+        .active;
+      expect(active, 'navigation moved the active cell').to.eql({ column: 'amount', row: 1 });
+      expect(grid.getSelectionBounds(), 'collapsed onto the active cell').to.eql({
         top: 1,
         bottom: 1,
-        left: 1,
-        right: 1,
+        left: 2,
+        right: 2,
       });
     });
 

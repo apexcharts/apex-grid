@@ -1,5 +1,6 @@
 import { createContext } from '@lit/context';
 import type { ReactiveController } from 'lit';
+import type ApexGridRow from '../components/row.js';
 import type { GridLocaleKey, LocaleParams } from '../i18n/index.js';
 import {
   type CellDecoration,
@@ -20,7 +21,8 @@ import {
   type RowPresenterContext,
   type RowTransformer,
 } from '../internal/feature-module.js';
-import type { ActiveNode, ColumnConfiguration, GridHost } from '../internal/types.js';
+import { GRID_ROW_TAG } from '../internal/tags.js';
+import type { ActiveNode, ColumnConfiguration, GridHost, Keys } from '../internal/types.js';
 import { isNumericColumn } from '../internal/utils.js';
 import { EditingController } from './editing.js';
 import { ExpansionController } from './expansion.js';
@@ -378,6 +380,34 @@ export class StateController<T extends object> implements ReactiveController {
   public bumpDecoration(): void {
     this.#decorationVersion += 1;
     this.host.requestUpdate();
+  }
+
+  /**
+   * Re-applies {@link CellDecorator} output to the rendered body cells at
+   * `cells` (a body view row index and a column key) and to no others, for a
+   * module whose decoration changed on a few known cells, such as a one-cell
+   * range following the keyboard. {@link bumpDecoration} re-decorates every
+   * rendered cell, which on a wide grid costs a whole frame per key in some
+   * engines. A cell not rendered now is decorated when it renders.
+   *
+   * Each cell is told its decoration token changed, as a
+   * {@link bumpDecoration} tells it, so it re-applies its decoration
+   * attributes without rendering: a `cellTemplate` does not run again, and
+   * the DOM such a template handed over stays.
+   */
+  public redecorate(cells: ReadonlyArray<{ row: number; column: Keys<T> }>): void {
+    if (!cells.length) return;
+    const body = this.scrollContainer as HTMLElement | undefined;
+    for (const row of body?.querySelectorAll<ApexGridRow<T>>(GRID_ROW_TAG) ?? []) {
+      const wanted = cells.filter((at) => at.row === row.index);
+      if (!wanted.length) continue;
+      for (const cell of row.cells) {
+        // -1 is no version the token ever holds, so the cell sees a change.
+        if (wanted.some((at) => at.column === cell.column.key)) {
+          cell.requestUpdate('decorationVersion', -1);
+        }
+      }
+    }
   }
 
   /**

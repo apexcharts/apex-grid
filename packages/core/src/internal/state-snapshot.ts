@@ -4,6 +4,7 @@ import type {
   FilterOperation,
 } from '../operations/filter/types.js';
 import type { SortExpression, SortingDirection } from '../operations/sort/types.js';
+import { readRowId } from './held-records.js';
 import type { ColumnConfiguration, Keys, PinPosition } from './types.js';
 import { getFilterOperandsFor } from './utils.js';
 
@@ -92,13 +93,13 @@ export type RowRef = { readonly id: string | number } | { readonly index: number
 /** Options for `ApexGrid.getState`. */
 export interface GetStateOptions<T extends object> {
   /** Row-identity resolver; overrides `ApexGrid.rowId` for this call. */
-  rowId?: (row: T) => string | number;
+  rowId?: (row: T) => string | number | null | undefined;
 }
 
 /** Options for `ApexGrid.setState`. */
 export interface SetStateOptions<T extends object> {
   /** Row-identity resolver; overrides `ApexGrid.rowId` for this call. */
-  rowId?: (row: T) => string | number;
+  rowId?: (row: T) => string | number | null | undefined;
   /**
    * Throw on the first problem instead of degrading. Off by default: `setState`
    * applies what it can and reports the rest via {@link SetStateResult.warnings}
@@ -354,16 +355,25 @@ export function deserializeFilter<T extends object>(
 /**
  * Serialize a set of rows to {@link RowRef}s. With a `rowId` resolver each row
  * is captured by id; otherwise by its positional index in `universe`
- * (`ApexGrid.data`). Rows not found in `universe` (index mode) are skipped.
- * Index mode builds one position map per call, so it is linear in the sizes
- * of `rows` and `universe` rather than their product.
+ * (`ApexGrid.data`). Rows not found in `universe` (index mode) are skipped,
+ * and so are rows the resolver gives no id for (it returns `null` or
+ * `undefined`, or throws): such a row matches only as the same object, which
+ * a snapshot cannot hold. Index mode builds one position map per call, so it
+ * is linear in the sizes of `rows` and `universe` rather than their product.
  */
 export function serializeRowRefs<T extends object>(
   rows: ReadonlyArray<T>,
   universe: ReadonlyArray<T>,
-  rowId?: (row: T) => string | number
+  rowId?: (row: T) => string | number | null | undefined
 ): RowRef[] {
-  if (rowId) return rows.map((row) => ({ id: rowId(row) }));
+  if (rowId) {
+    const refs: RowRef[] = [];
+    for (const row of rows) {
+      const id = readRowId(rowId, row);
+      if (id !== undefined) refs.push({ id });
+    }
+    return refs;
+  }
   if (rows.length < 2) {
     // A single lookup is cheaper than building the map.
     const index = rows.length ? universe.indexOf(rows[0]) : -1;
@@ -383,14 +393,14 @@ export function serializeRowRefs<T extends object>(
 
 /**
  * Resolve {@link RowRef}s back to rows in `universe`. `id` refs require a
- * `rowId` resolver (otherwise they're skipped); `index` refs resolve
- * positionally and must be non-negative integers. Refs that are not objects,
- * and unresolvable refs, are dropped.
+ * `rowId` resolver (otherwise they're skipped) and never match a row it gives
+ * no id for; `index` refs resolve positionally and must be non-negative
+ * integers. Refs that are not objects, and unresolvable refs, are dropped.
  */
 export function resolveRowRefs<T extends object>(
   refs: ReadonlyArray<RowRef>,
   universe: ReadonlyArray<T>,
-  rowId?: (row: T) => string | number
+  rowId?: (row: T) => string | number | null | undefined
 ): T[] {
   const out: T[] = [];
   let byId: Map<string | number, T> | null = null;
@@ -400,7 +410,10 @@ export function resolveRowRefs<T extends object>(
       if (!rowId) continue;
       if (!byId) {
         byId = new Map();
-        for (const row of universe) byId.set(rowId(row), row);
+        for (const row of universe) {
+          const id = readRowId(rowId, row);
+          if (id !== undefined) byId.set(id, row);
+        }
       }
       const row = byId.get(ref.id);
       if (row) out.push(row);

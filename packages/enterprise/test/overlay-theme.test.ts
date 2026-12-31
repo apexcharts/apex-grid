@@ -1,4 +1,5 @@
 import { expect, fixture, fixtureCleanup, html, nextFrame } from '@open-wc/testing';
+import { emulateMedia } from '@web/test-runner-commands';
 import type { ColumnConfiguration } from 'apex-grid';
 import { resolveColor } from '../../../test-setup/ignite-ui.js';
 import {
@@ -168,5 +169,147 @@ describe('companion popups follow the grid popup tokens', () => {
     await popups.statusBar.updateComplete;
     await nextFrame();
     expect(popupLook(popups.statusBar).background).to.equal(BUILT_IN.statusBar.background);
+  });
+});
+
+/** WCAG relative luminance of a computed `rgb()` colour. */
+function luminance(color: string): number {
+  const [r, g, b] = color
+    .match(/[\d.]+/g)!
+    .slice(0, 3)
+    .map((value) => {
+      const c = Number(value) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** The first opaque background behind `el`, across shadow boundaries. */
+function backdrop(el: Element): string {
+  for (let node: Element | null = el; node; ) {
+    const bg = getComputedStyle(node).backgroundColor;
+    if (bg !== 'rgba(0, 0, 0, 0)') return bg;
+    node = node.parentElement ?? ((node.getRootNode() as ShadowRoot).host || null);
+  }
+  return 'rgb(255, 255, 255)';
+}
+
+/** Every rendered button and field of a companion. */
+function controls(el: HTMLElement): HTMLElement[] {
+  return [
+    ...el.shadowRoot!.querySelectorAll<HTMLElement>('button, input, select, textarea'),
+  ].filter((control) => control.getClientRects().length > 0);
+}
+
+describe('companion popups on a page in dark mode that declares color-scheme: light dark', () => {
+  const root = document.documentElement;
+  before(async () => {
+    ApexGridEnterprise.use(...enterpriseModules);
+    ApexGridEnterprise.register();
+    for (const el of [
+      ApexGridFilterBuilder,
+      ApexGridSetFilter,
+      ApexGridAI,
+      ApexGridToolPanel,
+      ApexGridStatusBar,
+    ]) {
+      el.register();
+    }
+    root.style.colorScheme = 'light dark';
+    await emulateMedia({ colorScheme: 'dark' });
+  });
+  after(async () => {
+    root.style.colorScheme = '';
+    await emulateMedia({ colorScheme: 'light' });
+  });
+  afterEach(() => {
+    for (const el of document.querySelectorAll('[data-popup]')) el.remove();
+    fixtureCleanup();
+  });
+
+  for (const theme of ['', 'dark']) {
+    it(`keeps every control readable on its light surface${theme ? ' beside a dark grid' : ''}`, async () => {
+      const popups = await mountPopups(await mountGrid('', theme));
+      let checked = 0;
+      for (const [name, el] of Object.entries(popups) as [keyof Popups, HTMLElement][]) {
+        expect(popupLook(el).background, name).to.equal(BUILT_IN[name].background);
+        for (const control of controls(el)) {
+          const style = getComputedStyle(control);
+          const label = `${name} ${control.getAttribute('part') ?? control.localName}`;
+          expect(contrast(style.color, backdrop(control)), label).to.be.at.least(4.5);
+          expect(style.colorScheme, label).to.equal('light');
+          checked += 1;
+        }
+        expect(getComputedStyle(el).colorScheme, name).to.equal('light');
+      }
+      // The filter builder's buttons and the set filter's fields are among them.
+      expect(checked).to.be.greaterThan(10);
+    });
+  }
+
+  it("gives the fields the light scheme's own colours", async () => {
+    const popups = await mountPopups(await mountGrid());
+    const reference = document.createElement('input');
+    reference.style.colorScheme = 'light';
+    document.body.append(reference);
+    try {
+      const search =
+        popups.setFilter.shadowRoot!.querySelector<HTMLInputElement>('[part="search"]')!;
+      expect(getComputedStyle(search).color).to.equal(getComputedStyle(reference).color);
+      expect(getComputedStyle(search).backgroundColor).to.equal(
+        getComputedStyle(reference).backgroundColor
+      );
+    } finally {
+      reference.remove();
+    }
+  });
+
+  it('keeps the controls light when a page rule sets a dark scheme on the host', async () => {
+    const popups = await mountPopups(await mountGrid());
+    popups.filterBuilder.style.colorScheme = 'dark';
+    for (const control of controls(popups.filterBuilder)) {
+      expect(getComputedStyle(control).colorScheme).to.equal('light');
+      expect(contrast(getComputedStyle(control).color, backdrop(control))).to.be.at.least(4.5);
+    }
+  });
+
+  it('gives the controls the dark scheme while dark popup colours are carried', async () => {
+    const grid = await mountGrid(
+      '--ag-overlay: rgb(20, 20, 20); --ag-overlay-text: rgb(240, 240, 240);'
+    );
+    const popups = await mountPopups(grid);
+    for (const [name, el] of Object.entries(popups) as [keyof Popups, HTMLElement][]) {
+      expect(getComputedStyle(el).colorScheme, name).to.equal('dark');
+      for (const control of controls(el)) {
+        expect(getComputedStyle(control).colorScheme, name).to.equal('dark');
+      }
+    }
+    const search = popups.setFilter.shadowRoot!.querySelector<HTMLInputElement>('[part="search"]')!;
+    expect(getComputedStyle(search).color).to.equal('rgb(240, 240, 240)');
+    expect(getComputedStyle(search).backgroundColor).to.equal('rgb(20, 20, 20)');
+
+    // Light popup colours, or a text colour this check cannot read, keep the light scheme.
+    const host = grid as unknown as HTMLElement;
+    for (const [style, scheme] of [
+      ['--ag-overlay: white; --ag-overlay-text: black;', 'light'],
+      ['--ag-overlay: black; --ag-overlay-text: color-mix(in srgb, white 90%, black);', 'dark'],
+      ['--ag-overlay: black; --ag-overlay-text: oklch(0.95 0 0);', 'light'],
+    ]) {
+      host.style.cssText = style;
+      popups.statusBar.requestUpdate();
+      await popups.statusBar.updateComplete;
+      expect(getComputedStyle(popups.statusBar).colorScheme, style).to.equal(scheme);
+    }
+
+    // The grid drops its tokens: the companion goes back to the light scheme.
+    host.style.cssText = '';
+    popups.statusBar.requestUpdate();
+    await popups.statusBar.updateComplete;
+    expect(getComputedStyle(popups.statusBar).colorScheme).to.equal('light');
   });
 });

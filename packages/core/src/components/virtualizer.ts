@@ -9,9 +9,11 @@ import {
 import { html, LitElement, type PropertyValues } from 'lit';
 import { property } from 'lit/decorators.js';
 import type { KeyFn } from 'lit/directives/repeat.js';
+import { brand } from '../internal/brand.js';
 import { registerComponent } from '../internal/register.js';
 import { GRID_BODY } from '../internal/tags.js';
 import { type RowMode, virtualizedRows, virtualizeRows } from './virtualize-rows.js';
+import { BodyScale, type ScaledVirtualizer, scaleOf } from './virtualizer-scale.js';
 
 /**
  * Attribute the upstream virtualizer stamps on the spacer element it appends in
@@ -105,7 +107,14 @@ export function revealWithin(
     const { top, right, bottom, left } = insets;
     style.scrollPadding = `${top}px ${right}px ${bottom}px ${left}px`;
   }
-  el.scrollIntoView(options);
+  // A scaled body reads a long scroll as a jump; this one only moved what is
+  // already rendered into view. It is instant unless asked otherwise, so the
+  // scroll can be read back (CSS `scroll-behavior: smooth` would animate it)
+  // and a page change on its way does not cut it short.
+  const scale = scaleOf(scroller);
+  const before = scale ? scroller!.scrollTop : 0;
+  el.scrollIntoView(scale && !options.behavior ? { ...options, behavior: 'instant' } : options);
+  scale?.excuse(scroller!.scrollTop - before);
   if (style) style.scrollPadding = previous;
 }
 
@@ -186,6 +195,9 @@ export default class ApexVirtualizer extends LitElement {
    */
   #reveal = 0;
 
+  /** Lets the body grow past the height upstream clamps its host to. */
+  #scale = new BodyScale();
+
   constructor() {
     super();
     // The field initializers have just assigned the default key, so the
@@ -214,6 +226,27 @@ export default class ApexVirtualizer extends LitElement {
   public override render() {
     const { items, renderItem, keyFunction, layout, scroller, rowMode: mode } = this;
     return html`${virtualizeRows({ items, renderItem, keyFunction, layout, scroller, mode })}`;
+  }
+
+  /** The first render creates the upstream virtualizer, which the scale hooks into. */
+  protected override update(changed: PropertyValues): void {
+    super.update(changed);
+    this.#scale.attach(
+      (this as unknown as Record<symbol, ScaledVirtualizer | undefined>)[virtualizerRef]
+    );
+  }
+
+  /**
+   * The shift of a scaled body. Upstream adds this element's `scrollTop` to
+   * the offset it reads the view at, which turns it into the offset in the
+   * body. The element itself never scrolls.
+   */
+  public override get scrollTop(): number {
+    return this.#scale.shift || super.scrollTop;
+  }
+
+  public override set scrollTop(value: number) {
+    super.scrollTop = value;
   }
 
   /**
@@ -345,9 +378,17 @@ export default class ApexVirtualizer extends LitElement {
     reveal: number
   ): Promise<void> {
     for (let attempt = 0; attempt < MAX_REVEAL_ATTEMPTS; attempt++) {
-      const top = this.#estimateScroll(scroller, index, options);
-      if (top === null) return;
-      scroller.scrollTo({ top, behavior: options.behavior });
+      const estimate = this.#estimateScroll(scroller, index, options);
+      if (estimate === null) return;
+      const shift = this.#scale.shift;
+      const top = this.#scale.place(estimate);
+      // Instant unless a smooth scroll was asked for, whatever the CSS
+      // `scroll-behavior`: an estimate is re-aimed from where it lands, which
+      // an animation has not reached yet. A new shift has already moved the
+      // rows, so even an asked-for animation would show the wrong rows on
+      // its way.
+      const smooth = options.behavior === 'smooth' && shift === this.#scale.shift;
+      scroller.scrollTo({ top, behavior: smooth ? 'smooth' : 'instant' });
       await this.settled();
       if (reveal !== this.#reveal) return;
       const row = this.#renderedChild(index);
@@ -369,16 +410,21 @@ export default class ApexVirtualizer extends LitElement {
    * the gap from the nearest rendered row, whose position is real: an item
    * just past the rendered range lands where the layout will draw it, and a
    * scroll never jumps back past a correct position.
+   *
+   * A scaled body works in the scroll range it would have at full height
+   * (rows sit `shift` px above their place, this element does not), and the
+   * caller places the result through the scale.
    */
   #estimateScroll(scroller: HTMLElement, index: number, options: RevealOptions): number | null {
-    const size = this.offsetHeight / this.items.length;
+    const { active, total, shift } = this.#scale;
+    const size = (active ? total : this.offsetHeight) / this.items.length;
     if (!size) return null;
 
     const padStart = options.insets?.top ?? 0;
     const padEnd = options.insets?.bottom ?? 0;
     const viewport = scroller.clientHeight - padStart - padEnd;
     const base = scroller.getBoundingClientRect().top + scroller.clientTop - scroller.scrollTop;
-    const offsetOf = (el: Element) => el.getBoundingClientRect().top - base;
+    const offsetOf = (el: Element) => el.getBoundingClientRect().top - base + shift;
 
     const after = index > this.#last ? this.#renderedChild(this.#last) : null;
     const before = index < this.#first ? this.#renderedChild(this.#first) : null;
@@ -388,10 +434,10 @@ export default class ApexVirtualizer extends LitElement {
     } else if (before) {
       start = offsetOf(before) - (this.#first - index) * size;
     } else {
-      start = offsetOf(this) + index * size;
+      start = offsetOf(this) - shift + index * size;
     }
     const end = start + size;
-    const current = scroller.scrollTop;
+    const current = scroller.scrollTop + shift;
 
     switch (options.block ?? 'start') {
       case 'start':
@@ -528,6 +574,8 @@ export default class ApexVirtualizer extends LitElement {
     return false;
   }
 }
+
+brand(ApexVirtualizer, 'body');
 
 declare global {
   interface HTMLElementTagNameMap {

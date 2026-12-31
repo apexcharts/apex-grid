@@ -196,5 +196,33 @@ describe('Row expansion (master-detail)', () => {
       await aTimeout(0);
       expect(fx.grid.isRowExpanded(target)).to.equal(true);
     });
+
+    it('a refresh with copies keeps the detail panel open when rowId is set', async () => {
+      fx.grid.rowId = (row) => row.id;
+      await fx.grid.expandRow(fx.records[0]);
+      await fx.grid.expandRow(fx.records[3]);
+      let events = 0;
+      fx.grid.addEventListener('rowExpanded', () => events++);
+      const next = fx.records.map((row) => ({ ...row })).filter((row) => row.id !== 4);
+
+      fx.grid.data = next;
+      await fx.waitForUpdate();
+
+      expect(fx.grid.expandedRows).to.deep.equal([next[0]]);
+      expect(fx.grid.expandedRows[0]).to.equal(next[0]);
+      expect(fx.detailPanelFor(0)).to.not.be.null;
+      expect(fx.grid.getState().expansion).to.deep.equal([{ id: 1 }]);
+      expect(events, 'no events').to.equal(0);
+    });
+
+    it('a refresh with copies collapses the rows when rowId is unset', async () => {
+      await fx.grid.expandRow(fx.records[0]);
+
+      fx.grid.data = fx.records.map((row) => ({ ...row }));
+      await fx.waitForUpdate();
+
+      expect(fx.grid.expandedRows).to.deep.equal([]);
+      expect(fx.detailPanelFor(0)).to.be.null;
+    });
   });
 });

@@ -125,6 +125,13 @@ export class EditingController<T extends object> implements ReactiveController {
   #draftRejected = false;
 
   /**
+   * The error to show while the open editor holds text it cannot read as a
+   * value (see {@link setUnreadableDraft}), and whether a refused commit has
+   * shown it on the cell; `null` while the text reads.
+   */
+  #unreadable: { message: string; shown: boolean } | null = null;
+
+  /**
    * Monotonic token bumped whenever the validation-error set or the staged
    * row-mode values change. Forwarded down to each cell as a reactive property
    * so such a change re-renders the affected cells (toggling `aria-invalid`
@@ -489,26 +496,66 @@ export class EditingController<T extends object> implements ReactiveController {
    * in edit mode.
    */
   public setDraft(value: unknown): void {
-    if (!this.activeCell) return;
+    const active = this.activeCell;
+    if (!active) return;
     this.#draft = value;
     this.#draftRejected = false;
+    // Readable text again: the error shown for the unreadable text goes too
+    // (in row mode nothing else would clear it before the row commits).
+    if (this.#unreadable?.shown) {
+      this.clearCellErrors(active.data, active.columnKey);
+      this.host.requestUpdate();
+    }
+    this.#unreadable = null;
   }
 
   /**
-   * The draft held for the open editor of `(data, columnKey)`, or `null` when
-   * that cell is not in edit or nothing was typed. An editor rendered again
-   * for an edit already open (its record paged or scrolled back into view)
-   * resumes from it, so it shows what a bare {@link commitCell} commits.
+   * Records that the open editor holds text it cannot read as a value, such
+   * as a number input reporting `badInput` (Firefox accepts any character
+   * there and reports the value as `''`). Until the next {@link setDraft}, or
+   * until a new editor replaces that input (see {@link resumeDraft}), a bare
+   * {@link commitCell} writes nothing: it shows `message` as the cell's error
+   * and keeps the editor open, so the cell is never cleared by text the user
+   * did not mean as a clear. No-op while no cell is in edit mode.
    */
-  public heldDraft(data: T, columnKey: Keys<T>): { value: unknown } | null {
-    return this.#draft === NO_DRAFT || !this.isCellEditing(data, columnKey)
-      ? null
-      : { value: this.#draft };
+  public setUnreadableDraft(message: string): void {
+    if (!this.activeCell) return;
+    this.#unreadable = { message, shown: this.#unreadable?.shown ?? false };
+  }
+
+  /**
+   * Called as an editor renders for the cell `(data, columnKey)`: returns
+   * what it resumes when it renders again for an edit already open (its
+   * record paged or scrolled back into view), or `null` for a new edit, a
+   * cell not in edit, or an edit nothing was typed into. With `held` set,
+   * `value` is the draft held for it, so the editor shows what a bare
+   * {@link commitCell} commits.
+   *
+   * Unreadable text (see {@link setUnreadableDraft}) belonged to the input
+   * the new editor replaces, so it goes, with the error it showed and with
+   * the draft held from before it: that draft is the readable start of what
+   * was typed (`1` of `1,200`), not a value anyone meant. The editor still
+   * resumes the edit (`held` is false): it shows the cell's value, and a
+   * bare commit leaves the cell as it was.
+   */
+  public resumeDraft(data: T, columnKey: Keys<T>): { held: boolean; value: unknown } | null {
+    if (!this.isCellEditing(data, columnKey)) return null;
+    if (this.#unreadable) {
+      if (this.#unreadable.shown) {
+        this.clearCellErrors(data, columnKey);
+        this.host.requestUpdate();
+      }
+      this.#draft = NO_DRAFT;
+      this.#unreadable = null;
+      return { held: false, value: undefined };
+    }
+    return this.#draft === NO_DRAFT ? null : { held: true, value: this.#draft };
   }
 
   #resetDraft(): void {
     this.#draft = NO_DRAFT;
     this.#draftRejected = false;
+    this.#unreadable = null;
   }
 
   #endCellEdit(): void {
@@ -528,12 +575,20 @@ export class EditingController<T extends object> implements ReactiveController {
    * accepted (or, in row mode, when the row commits), joins the same undo
    * step, and is dropped when the edit is rejected or the row cancelled.
    * @returns `true` if accepted (or staged), `false` if rejected by
-   * `cellValueChanging.preventDefault()` or a validator.
+   * `cellValueChanging.preventDefault()` or a validator, or (called with no
+   * argument) while the editor holds unreadable text (see
+   * {@link setUnreadableDraft}).
    */
   public async commitCell(...args: [value?: unknown, effect?: EditCommand]): Promise<boolean> {
     const active = this.activeCell;
     if (!active) return false;
     const { rowIndex, columnKey, data } = active;
+    if (args.length === 0 && this.#unreadable) {
+      this.#unreadable.shown = true;
+      this.#setCellErrors(data, columnKey, [this.#unreadable.message]);
+      this.host.requestUpdate();
+      return false;
+    }
     // The value the editor opened on: in row mode a staged value, so an
     // untouched editor keeps it staged.
     const staged = this.stagedValues(data);
@@ -646,16 +701,18 @@ export class EditingController<T extends object> implements ReactiveController {
    * row.
    *
    * @returns `true` if the row was applied, `false` if any cell failed
-   * validation or its change was cancelled (the row remains in edit mode).
+   * validation, its change was cancelled, or the open editor holds
+   * unreadable text (the row remains in edit mode).
    */
   public async commitRow(): Promise<boolean> {
     const active = this.activeRow;
     if (!active) return false;
     const { data } = active;
 
-    // Make sure any open cell editor flushes its pending value first.
-    if (this.activeCell?.data === data) {
-      await this.commitCell();
+    // Make sure any open cell editor flushes its pending value first. One
+    // holding unreadable text keeps the row open with it.
+    if (this.activeCell?.data === data && !(await this.commitCell())) {
+      return false;
     }
     const rowIndex = active.rowIndex;
     const record = data as Record<string, unknown>;

@@ -13,7 +13,7 @@ import {
   operandsForType,
   operatorsForType,
 } from './features/advanced-filter.js';
-import { OverlayTheme } from './features/carry-theme.js';
+import { OverlayTheme, overlayControlStyles } from './features/carry-theme.js';
 import type { ApexGridEnterprise, ApexGridEnterpriseHost } from './grid-enterprise.js';
 
 export const FILTER_BUILDER_TAG = 'apex-grid-filter-builder';
@@ -48,14 +48,7 @@ export class ApexGridFilterBuilder extends LitElement {
   }
 
   public static override styles = css`
-    /* Popup tokens (carried from the bound grid): unset, the controls keep
-       the browser's own colours. */
-    :where(button, input, select, textarea) {
-      color: var(--_ag-overlay-text, revert);
-    }
-    :where(input:not([type='checkbox'], [type='radio']), select, textarea) {
-      background-color: var(--_ag-overlay, revert);
-    }
+    ${overlayControlStyles}
     :host {
       display: block;
       box-sizing: border-box;

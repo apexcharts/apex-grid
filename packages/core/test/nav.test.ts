@@ -83,13 +83,24 @@ function deepActive(): Element | null {
   return el;
 }
 
-/** Elements in the body that are in the tab order (exactly one is the roving model). */
+/**
+ * Elements in the body that are in the tab order (exactly one is the roving
+ * model): the body itself and anything tabbable in the rendered rows, inside
+ * their cells too. A detail panel counts like a cell, but not its content:
+ * Tab moves into the controls of a panel by design.
+ */
 function bodyTabStops<T extends object>(grid: ApexGrid<T>): number {
   let stops = body(grid).tabIndex === 0 ? 1 : 0;
-  for (const row of renderedRows(grid)) {
-    for (const cell of row.cells) if ((cell as HTMLElement).tabIndex === 0) stops++;
-    if (row.presentedCell?.tabIndex === 0) stops++;
-  }
+  const visit = (root: ParentNode) => {
+    for (const el of root.querySelectorAll<HTMLElement>('*')) {
+      const panel = el.closest('[part~="detail-panel"]');
+      if (panel && panel !== el) continue;
+      const disabled = (el as HTMLElement & { disabled?: boolean }).disabled === true;
+      if (el.tabIndex >= 0 && !disabled) stops++;
+      if (el.shadowRoot) visit(el.shadowRoot);
+    }
+  };
+  for (const row of renderedRows(grid)) visit(row.shadowRoot!);
   return stops;
 }
 

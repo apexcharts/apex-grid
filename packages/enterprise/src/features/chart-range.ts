@@ -2,6 +2,7 @@ import { isRTL } from 'apex-grid/internal';
 import type { ApexGridChart } from '../chart-panel.js';
 import { carryGridTheme } from './carry-theme.js';
 import type { ChartDefinition, ChartModel } from './chart.js';
+import { overlayHost, placeFixed, type ViewRect, visibleRect } from './overlay-host.js';
 import type { RangeBounds } from './range-selection.js';
 
 /**
@@ -23,6 +24,12 @@ export interface ChartRangeHost {
   extent?(): { rows: number; cols: number };
   /** Read a message out through the grid's live region (a keyboard resize). */
   announce?(message: string): void;
+  /**
+   * The visible part of the grid's body in viewport coordinates, or `null` when none of it is in
+   * view (the grid hidden or scrolled away). Outlines are clipped to it. Without it, the visible
+   * part of {@link gridElement} is used.
+   */
+  viewportRect?(): ViewRect | null;
 }
 
 /** One chart linked to a persistent source range, with its in-grid overlay + handle. */
@@ -40,8 +47,9 @@ const OUTLINE_COLOR = 'var(--_ag-brand, #0d6fd3)';
  * Enterprise feature: the **in-grid range handle**. When a chart is opened from a
  * cell-range selection, that source range becomes a persistent, live-linked
  * *charted range*: the manager draws an outline + a bottom-right drag handle over
- * the source cells (on `document.body`, like the chart affordance + dialogs, so it
- * is never clipped by the grid), and dragging the handle resizes the source range
+ * the source cells (outside the grid, like the chart affordance + dialogs, so the
+ * grid's overflow never clips it: on the body, or in the modal dialog or popover
+ * the grid sits in), and dragging the handle resizes the source range
  * and pushes a freshly computed {@link ChartModel} into the linked chart so it
  * redraws live.
  *
@@ -70,6 +78,7 @@ export class ChartRangeManager {
     Object.assign(outline.style, {
       position: 'fixed',
       zIndex: '10850',
+      margin: '0',
       pointerEvents: 'none',
       border: `2px solid ${OUTLINE_COLOR}`,
       borderRadius: '2px',
@@ -88,6 +97,7 @@ export class ChartRangeManager {
       zIndex: '10851',
       width: '12px',
       height: '12px',
+      margin: '0',
       padding: '0',
       boxSizing: 'border-box',
       border: '2px solid var(--_ag-surface, #fff)',
@@ -106,8 +116,7 @@ export class ChartRangeManager {
 
     carryGridTheme(this.host.gridElement, outline);
     carryGridTheme(this.host.gridElement, handle);
-    document.body.appendChild(outline);
-    document.body.appendChild(handle);
+    overlayHost(this.host.gridElement).append(outline, handle);
     this.#links.set(chart, { bounds, outline, handle });
     this.reposition();
   }
@@ -145,23 +154,30 @@ export class ChartRangeManager {
   /** Reposition every overlay from its range's current on-screen rect. */
   public reposition = (): void => {
     if (!this.#links.size) return;
-    const attached = this.host.gridElement.isConnected;
+    const grid = this.host.gridElement;
+    const attached = grid.isConnected;
     if (!attached) this.#dragging = null;
-    const clip = this.host.gridElement.getBoundingClientRect();
+    // What of the grid can be seen: nothing while it is hidden (a tab with `display: none`) or
+    // scrolled out of the viewport or of a pane, and never the page around it. A host that
+    // measures its body says null when none of the body is in view (its sticky header and
+    // toolbar may still be): that hides the outline rather than clipping it to the whole grid.
+    const { host } = this;
+    const clip = attached ? (host.viewportRect ? host.viewportRect() : visibleRect(grid)) : null;
+    const home = attached ? overlayHost(grid) : null;
     for (const link of this.#links.values()) {
       // An overlay is on the page only while its grid is: a detached grid takes it off, and the
-      // next reposition after a re-attach puts it back.
-      if (attached !== link.outline.isConnected) {
-        if (attached) document.body.append(link.outline, link.handle);
-        else {
-          link.outline.remove();
-          link.handle.remove();
-        }
+      // next reposition after a re-attach puts it back, inside the dialog the grid now sits in.
+      if (home) {
+        if (link.outline.parentNode !== home) home.append(link.outline, link.handle);
+      } else {
+        link.outline.remove();
+        link.handle.remove();
       }
-      const rect = attached ? this.host.boundsClientRect(link.bounds) : null;
-      // Hide when the range is scrolled out of the body or the rect leaves the grid box, on
-      // either axis: the outline lives on the body and would otherwise paint over the page.
+      const rect = clip ? this.host.boundsClientRect(link.bounds) : null;
+      // Hide when the range is scrolled out of the body or the rect leaves the visible grid, on
+      // either axis: the outline lives outside the grid and would otherwise paint over the page.
       if (
+        !clip ||
         !rect ||
         rect.bottom <= clip.top ||
         rect.top >= clip.bottom ||
@@ -176,25 +192,17 @@ export class ChartRangeManager {
       const bottom = Math.min(rect.bottom, clip.bottom);
       const left = Math.max(rect.left, clip.left);
       const right = Math.min(rect.right, clip.right);
-      Object.assign(link.outline.style, {
-        display: 'block',
-        top: `${top}px`,
-        left: `${left}px`,
-        width: `${right - left}px`,
-        height: `${bottom - top}px`,
-      });
+      link.outline.style.display = 'block';
+      placeFixed(link.outline, left, top, right - left, bottom - top);
       // Handle centered on the range's trailing bottom corner (only when that corner
       // is in view). Under RTL the trailing edge is the physical left one, matching
       // where the selection's own fill handle sits; the direction is the computed
       // one the grid's own layout follows.
-      const x = isRTL(this.host.gridElement) ? rect.left : rect.right;
+      const x = isRTL(grid) ? rect.left : rect.right;
       const cornerVisible =
         rect.bottom <= clip.bottom + 2 && x >= clip.left - 2 && x <= clip.right + 2;
       link.handle.style.display = cornerVisible ? 'block' : 'none';
-      if (cornerVisible) {
-        link.handle.style.top = `${rect.bottom - 6}px`;
-        link.handle.style.left = `${x - 6}px`;
-      }
+      if (cornerVisible) placeFixed(link.handle, x - 6, rect.bottom - 6);
     }
   };
 

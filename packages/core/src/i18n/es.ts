@@ -103,6 +103,7 @@ export const esLocale: GridLocaleText = {
 
   // Editores
   'editor.rating': 'Calificación',
+  'editor.invalidNumber': 'Introduzca un número válido',
 
   // Validadores integrados (`required`, `min`, `max`, `pattern`)
   'validation.required': 'Este campo es obligatorio',
@@ -222,6 +223,7 @@ export const esLocale: GridLocaleText = {
   'chart.emptyTitle': 'Aún no hay nada que graficar',
   'chart.emptyRange': 'Seleccione un rango de celdas, o',
   'chart.emptyView': 'agrupe o dinamice la tabla',
+  'chart.truncated': 'Se muestran las primeras {shown} de {total} categorías',
   'chart.swapAxes': 'Intercambiar ejes (horizontal)',
   'chart.swapAxesHint': 'Intercambie los ejes X e Y (barras horizontales)',
   'chart.data': 'Datos',

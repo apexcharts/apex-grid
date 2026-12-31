@@ -14,7 +14,13 @@
  */
 
 import { interpolate, type LocaleParams } from 'apex-grid';
-import { ApexGrid, isComposing, registerComponent, trackCompositions } from 'apex-grid/internal';
+import {
+  isApexGrid,
+  isComposing,
+  registerComponent,
+  setInTopLayer,
+  trackCompositions,
+} from 'apex-grid/internal';
 import { css, html, LitElement, nothing } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import { type CoercibleColumn, coerceText } from './coerce.js';
@@ -307,7 +313,7 @@ export class FormulaCellEditor extends LitElement {
     }
     if (popover !== this.#shownPopover) {
       this.#shownPopover = popover;
-      popover.showPopover?.();
+      setInTopLayer(popover, true);
       this.#watchScroll(true);
     }
     const rect = input.getBoundingClientRect();
@@ -629,7 +635,7 @@ export class FormulaCellEditor extends LitElement {
         break;
       }
       node = root.host;
-      if (node instanceof ApexGrid) {
+      if (isApexGrid(node)) {
         return node;
       }
     }

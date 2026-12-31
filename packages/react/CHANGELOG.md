@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- `ApexGridChart` takes a `maxCategories` prop, with an apex-grid-enterprise
+  release that has it.
+- The `rowId` prop may return `null` or `undefined` for a row that has no id
+  yet, as the grid's own `rowId` now allows.
+
 ## 0.3.0
 
 - New entry `react-apex-grid/enterprise`: `ApexGridEnterprise`, a row-typed

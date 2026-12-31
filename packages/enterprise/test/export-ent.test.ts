@@ -228,6 +228,96 @@ describe('enterprise export and grid API', () => {
     });
   });
 
+  describe('pivot export headers', () => {
+    /** The header row of each format, CSV and XLSX, with the given options. */
+    function headers<R extends object>(
+      grid: ApexGridEnterprise<R>,
+      options: { includeGroupHeaders?: boolean } = {}
+    ) {
+      const csv = grid.exportToCSV({ filename: '', bom: false, ...options }).split('\r\n')[0];
+      const sheet = sheetOf(grid.exportToXLSX({ filename: '', ...options }));
+      const row = sheet.match(/<row r="1"[^>]*>(.*?)<\/row>/s)![1];
+      const xlsx = [...row.matchAll(/<t[^>]*>(.*?)<\/t>/g)].map((match) => match[1]);
+      return { csv, xlsx };
+    }
+
+    it('names the pivot value of each measure column', async () => {
+      const grid = await mount({
+        pivotOn: 'product',
+        pivotRows: ['region'],
+        pivotValues: { amount: ['sum', 'avg'] },
+      });
+      const named = [
+        'Region',
+        'A · Amount (Sum)',
+        'A · Amount (Average)',
+        'B · Amount (Sum)',
+        'B · Amount (Average)',
+      ];
+      expect(headers(grid)).to.eql({ csv: named.join(','), xlsx: named });
+      const plain = [
+        'Region',
+        'Amount (Sum)',
+        'Amount (Average)',
+        'Amount (Sum)',
+        'Amount (Average)',
+      ];
+      expect(headers(grid, { includeGroupHeaders: false })).to.eql({
+        csv: plain.join(','),
+        xlsx: plain,
+      });
+    });
+
+    it('names the outer value of a multi-field column dimension', async () => {
+      interface Person {
+        dept: string;
+        region: string;
+        level: string;
+        salary: number;
+      }
+      const grid = await fixture<ApexGridEnterprise<Person>>(html`<apex-grid-enterprise
+        .data=${[
+          { dept: 'Eng', region: 'AMER', level: 'Junior', salary: 10 },
+          { dept: 'Eng', region: 'EMEA', level: 'Senior', salary: 20 },
+          { dept: 'Ops', region: 'AMER', level: 'Senior', salary: 30 },
+        ]}
+        .columns=${[
+          { key: 'dept', headerText: 'Department' },
+          { key: 'region' },
+          { key: 'level' },
+          { key: 'salary', type: 'number' },
+        ]}
+        .pivotRows=${['dept']}
+        .pivotOn=${['region', 'level']}
+        .pivotValues=${{ salary: ['sum'] }}
+      ></apex-grid-enterprise>`);
+      await grid.updateComplete;
+      await nextFrame();
+      const named = ['Department', 'AMER · Junior', 'AMER · Senior', 'EMEA · Senior'];
+      expect(headers(grid)).to.eql({ csv: named.join(','), xlsx: named });
+      const plain = ['Department', 'Junior', 'Senior', 'Senior'];
+      expect(headers(grid, { includeGroupHeaders: false })).to.eql({
+        csv: plain.join(','),
+        xlsx: plain,
+      });
+    });
+
+    it('leaves a flat pivot and an unpivoted grid as they were', async () => {
+      const flat = ['Region', 'A', 'B'];
+      const pivot = await mount({
+        pivotOn: 'product',
+        pivotRows: ['region'],
+        pivotValues: { amount: ['sum'] },
+      });
+      expect(headers(pivot)).to.eql({ csv: flat.join(','), xlsx: flat });
+      const grid = await mount();
+      expect(headers(grid)).to.eql({
+        csv: 'region,product,amount',
+        xlsx: ['region', 'product', 'amount'],
+      });
+    });
+  });
+
   describe('view chart model', () => {
     const pivot = {
       pivotOn: 'product',

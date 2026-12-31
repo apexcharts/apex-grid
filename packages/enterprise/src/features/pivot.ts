@@ -695,9 +695,17 @@ export class PivotController<T extends object>
     if (!this.#isTree()) return null;
     const meta = getPivotMeta(row);
     if (!meta || meta.depth === undefined) return null;
+    if (!meta.expandable) return { level: meta.depth + 1 };
+    const key = meta.key ?? '';
+    const expanded = this.isExpanded(key, meta.depth);
+    // The keyboard's expand path (Alt+ArrowDown / Alt+ArrowUp): the chevron
+    // in the group cell is out of the tab order.
     return {
       level: meta.depth + 1,
-      expanded: meta.expandable ? this.isExpanded(meta.key ?? '', meta.depth) : undefined,
+      expanded,
+      setExpanded: (value) => {
+        if (value !== expanded) this.toggleExpand(key);
+      },
     };
   }
 
@@ -728,6 +736,7 @@ export class PivotController<T extends object>
       <button
         part="pivot-group-toggle"
         type="button"
+        tabindex="-1"
         aria-label=${
           expanded
             ? this.host.localize('grouping.collapseGroup')

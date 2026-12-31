@@ -44,6 +44,15 @@ export interface ExportOptions<T extends object> {
   /** Whether to emit a header row. Defaults to `true`. */
   includeHeader?: boolean;
   /**
+   * Whether a column in one of the grid's {@link ApexGrid.columnGroups} is
+   * headed by its group's text and then its own (`Engineering · Salary`), so
+   * columns that repeat a label under different groups (a pivot's measures,
+   * say) stay apart in the file. Pass `false` for the column labels alone.
+   * A grid without column groups writes the column labels either way.
+   * Defaults to `true`.
+   */
+  includeGroupHeaders?: boolean;
+  /**
    * Per-cell value formatter. Receives the column configuration, the raw value
    * from the record, and the record itself. Return one of {@link ExportCellValue}
    * (return a `Date` to keep date typing in XLSX).
@@ -148,6 +157,26 @@ function stateOf<T extends object>(grid: ApexGrid<T>): StateController<T> | unde
  */
 export function getColumnLabel<T extends object>(column: ColumnConfiguration<T>): string {
   return column.headerText ?? String(column.key);
+}
+
+/**
+ * The header row of an export, one cell per column: the column's label, after
+ * its column group's header text when the grid has column groups (see
+ * {@link ExportOptions.includeGroupHeaders}). CSV and XLSX export share it.
+ */
+export function resolveExportHeaders<T extends object>(
+  grid: ApexGrid<T>,
+  columns: ReadonlyArray<ColumnConfiguration<T>>,
+  opts: ExportOptions<T>
+): string[] {
+  const groups = opts.includeGroupHeaders === false ? [] : (grid.columnGroups ?? []);
+  const groupText = new Map(groups.map((group) => [group.id, group.headerText]));
+  return columns.map((column) => {
+    const label = getColumnLabel(column);
+    // The separator pivot leaf headers already use between their parts.
+    const group = column.group && groupText.get(column.group);
+    return group ? `${group} · ${label}` : label;
+  });
 }
 
 /**
@@ -279,7 +308,7 @@ export function buildCSV<T extends object>(
 
   const lines: string[] = [];
   if (includeHeader) {
-    lines.push(columns.map((column) => cell(getColumnLabel(column))).join(delimiter));
+    lines.push(resolveExportHeaders(grid, columns, opts).map(cell).join(delimiter));
   }
   for (const row of rows) {
     const cells = columns.map((column) => {

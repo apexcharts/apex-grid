@@ -1,7 +1,8 @@
 import { consume } from '@lit/context';
-import { html, LitElement, type PropertyValues } from 'lit';
+import { html, LitElement, nothing, type PropertyValues } from 'lit';
 import { property, query } from 'lit/decorators.js';
 import { gridStateContext, type StateController } from '../controllers/state.js';
+import { brand } from '../internal/brand.js';
 import { getColumnTypeRenderer } from '../internal/column-types.js';
 import { isComposing, trackCompositions } from '../internal/ime.js';
 import { registerComponent } from '../internal/register.js';
@@ -16,6 +17,7 @@ import type {
 import { styles } from '../styles/body-cell/body-cell.css.js';
 import ApexGridCellChart from './chart-cell.js';
 import type ApexGridRow from './row.js';
+import { type default as ApexVirtualizer, revealWithin } from './virtualizer.js';
 
 /**
  * A spreadsheet-style error value (e.g. the enterprise formula engine's
@@ -88,27 +90,6 @@ function findRenderedCell<T extends object>(body: Element | null, node: ActiveNo
   return renderedRows<T>(body)
     .find((row) => row.index === node.row)
     ?.cells.find((cell) => cell.column.key === node.column);
-}
-
-/**
- * Scrolls `scroller` (the grid host, which owns the body's scrolling) so view
- * row `index`, outside the rows rendered under `body`, lands about mid-view,
- * placing it from the rendered rows' positions and average height. The
- * virtualizer then renders it on the scroll and the landed cell is aligned
- * exactly. (The virtualizer's own `element(index).scrollIntoView()` pin does
- * not work with the grid host as the scroller: it jumps to the end of the
- * range and renders no rows.)
- */
-function scrollRowIntoRange(scroller: HTMLElement, body: Element | null, index: number) {
-  const rows = renderedRows(body).sort((a, b) => a.index - b.index);
-  const first = rows.at(0);
-  const last = rows.at(-1);
-  if (!first || !last) return;
-  const top = first.getBoundingClientRect().top;
-  const height = (last.getBoundingClientRect().bottom - top) / (last.index - first.index + 1);
-  const view = scroller.getBoundingClientRect();
-  const rowCentre = top + (index - first.index + 0.5) * height;
-  scroller.scrollTop += rowCentre - (view.top + scroller.clientHeight / 2);
 }
 
 /**
@@ -285,10 +266,10 @@ export default class ApexGridCell<T extends object> extends LitElement {
   #staged = false;
 
   /**
-   * The held draft the editor resumed from when it opened on an edit already
-   * in progress (see {@link #editorValue}), or `null`.
+   * The edit already in progress the editor opened on, with the draft it
+   * resumed from when one is `held` (see {@link #editorValue}), or `null`.
    */
-  #resumed: { value: unknown } | null = null;
+  #resumed: { held: boolean; value: unknown } | null = null;
 
   /** Set by a reconnect, whose context re-request is a bare requestUpdate(). */
   #reconnected = false;
@@ -310,11 +291,7 @@ export default class ApexGridCell<T extends object> extends LitElement {
     this.addEventListener('keydown', this.#handleCellKeydown);
     this.addEventListener('focusout', this.#handleCellFocusOut);
     trackCompositions();
-    if (this.#focusOnConnect && this.isEditing) {
-      const editor = this.editorElement;
-      editor?.getBoundingClientRect();
-      editor?.focus({ preventScroll: true });
-    }
+    if (this.#focusOnConnect && this.isEditing) this.#focusResumed(this.editorElement);
     this.#focusOnConnect = false;
   }
 
@@ -358,9 +335,11 @@ export default class ApexGridCell<T extends object> extends LitElement {
     // refocus is checked against the re-bind in `updated`.
     this.#rebound = this.hasUpdated && changed.has('record');
     this.#applyStaged();
+    // An editor rendered here is a new input: unreadable text typed into the
+    // one before it went with that input (see `resumeDraft`).
     if (changed.has('editing') || this.#rebound) {
       this.#resumed = this.editing
-        ? this.editingController.heldDraft(this.row.data, this.column.key)
+        ? this.editingController.resumeDraft(this.row.data, this.column.key)
         : null;
     }
     if (this.colindex > 0) {
@@ -495,9 +474,10 @@ export default class ApexGridCell<T extends object> extends LitElement {
       // (validation, decoration) must keep the caret and the user's focus.
       if (!changed.has('editing')) return;
       const editor = this.editorElement;
-      // An editor rendered again for an edit already in progress (a held
-      // draft, or a re-bind that brought the edited record to this cell) is
-      // not a new edit: no scroll jump, and the draft is not selected over.
+      // An editor rendered again for an edit already in progress (one the
+      // editing controller resumes, with or without a draft, or a re-bind
+      // that brought the edited record to this cell) is not a new edit: no
+      // scroll jump, and the draft is not selected over.
       // A fresh edit keeps the focus scroll that brings a partly hidden cell
       // into view.
       const resumed = this.#resumed !== null || this.#rebound;
@@ -512,11 +492,24 @@ export default class ApexGridCell<T extends object> extends LitElement {
         this.#focusOnConnect = true;
         return;
       }
-      // WebKit scrolls a text input focused before its first layout into view
-      // once laid out, `preventScroll` or not: lay it out first.
-      if (resumed) editor?.getBoundingClientRect();
-      editor?.focus(resumed ? { preventScroll: true } : undefined);
-      if (!resumed && editor instanceof HTMLInputElement) {
+      // A body row re-bound in place still stands where its previous record
+      // was until the body places it, a frame later. Chromium and WebKit hold
+      // a focused element where it is on screen as its scroller lays out
+      // (scroll anchoring), so an editor focused before that move would
+      // scroll the grid along with its row, back to the edited record.
+      if (this.#rebound && this.#recycledBody) {
+        requestAnimationFrame(() => {
+          const open = this.isEditing && this.editorElement === editor && this.isConnected;
+          if (open && this.state.navigation.ownsFocus) this.#focusResumed(editor);
+        });
+        return;
+      }
+      if (resumed) {
+        this.#focusResumed(editor);
+        return;
+      }
+      editor?.focus();
+      if (editor instanceof HTMLInputElement) {
         if (editor.type === 'text' || editor.type === 'number') {
           editor.select();
         }
@@ -536,6 +529,14 @@ export default class ApexGridCell<T extends object> extends LitElement {
       // grid was scrolled while the editor was open.
       this.focus();
     }
+  }
+
+  /** Focuses the editor of an edit already in progress, which scrolls nothing. */
+  #focusResumed(editor: HTMLElement | null): void {
+    // WebKit scrolls a text input focused before its first layout into view
+    // once laid out, `preventScroll` or not: lay it out first.
+    editor?.getBoundingClientRect();
+    editor?.focus({ preventScroll: true });
   }
 
   #handleClick = (event: MouseEvent) => {
@@ -651,13 +652,16 @@ export default class ApexGridCell<T extends object> extends LitElement {
       this.state.active = target;
       await settle();
       let cell = findRenderedCell(body, target);
-      // The target row is outside the rendered range: scroll towards it and
-      // let the virtualizer render (two frames), re-aiming from the newly
-      // rendered rows when the estimate fell short.
-      for (let attempt = 0; !cell && attempt < 3; attempt++) {
-        scrollRowIntoRange(host as unknown as HTMLElement, body, target.row);
-        await new Promise(requestAnimationFrame);
-        await new Promise(requestAnimationFrame);
+      const insets = () => this.state.navigation.scrollInsets();
+      // The target row is outside the rendered range: the body scrolls to it
+      // as the keyboard does, re-aiming from the rows it renders on the way.
+      // Its own scroll goes through the scale of a body taller than its host
+      // can be, where a scroll the grid writes itself would be read as a
+      // scrollbar jump and land pages away.
+      if (!cell && body) {
+        const virtualizer = body as unknown as ApexVirtualizer;
+        virtualizer.element(target.row)?.scrollIntoView({ block: 'center', insets: insets() });
+        await virtualizer.revealed();
         await settle();
         cell = findRenderedCell(body, target);
       }
@@ -666,7 +670,11 @@ export default class ApexGridCell<T extends object> extends LitElement {
         return;
       }
       cell.focus({ preventScroll: true });
-      cell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      revealWithin(host as unknown as HTMLElement, cell, {
+        block: 'nearest',
+        inline: 'nearest',
+        insets: insets(),
+      });
       // The virtualizer's own layout pass, a frame or two later, can move or
       // re-create the landed row (an items change from the commit, such as a
       // quick filter dropping the record), which drops focus to the document.
@@ -758,8 +766,15 @@ export default class ApexGridCell<T extends object> extends LitElement {
   #handleTextInput = (event: Event) => {
     const target = event.target as HTMLInputElement;
     if (this.#isNumeric) {
-      // An empty (or non-parseable) number field clears the value to null rather
-      // than committing NaN, which would render as the text "NaN".
+      // Text the number input cannot read (Firefox takes any character and
+      // reports '' for "1,200" or "$5") is not a clear: every commit is
+      // refused with an error until the text reads as a number or is emptied.
+      if (target.validity.badInput) {
+        this.editingController.setUnreadableDraft(this.state.localize('editor.invalidNumber'));
+        return;
+      }
+      // An empty field clears the value to null rather than committing NaN,
+      // which would render as the text "NaN".
       const numeric = target.valueAsNumber;
       this.editingController.setDraft(
         target.value === '' || Number.isNaN(numeric) ? null : numeric
@@ -786,7 +801,7 @@ export default class ApexGridCell<T extends object> extends LitElement {
    * typing.
    */
   get #editorValue(): unknown {
-    return this.#resumed ? this.#resumed.value : this.value;
+    return this.#resumed?.held ? this.#resumed.value : this.value;
   }
 
   protected renderDefaultEditor() {
@@ -801,11 +816,14 @@ export default class ApexGridCell<T extends object> extends LitElement {
         @keydown=${this.#handleKeydown}
       />`;
     }
+    // The focused editor carries the invalid state too, not only the cell.
+    const invalid = this.#errors ? 'true' : nothing;
     if (this.#isNumeric) {
       return html`<input
         type="number"
         part="editor"
         data-apex-editor
+        aria-invalid=${invalid}
         .value=${value == null ? '' : String(value)}
         @input=${this.#handleTextInput}
         @keydown=${this.#handleKeydown}
@@ -815,6 +833,7 @@ export default class ApexGridCell<T extends object> extends LitElement {
       type="text"
       part="editor"
       data-apex-editor
+      aria-invalid=${invalid}
       .value=${value == null ? '' : String(value)}
       @input=${this.#handleTextInput}
       @keydown=${this.#handleKeydown}
@@ -866,10 +885,14 @@ export default class ApexGridCell<T extends object> extends LitElement {
       void tree.toggleRow(data);
     };
 
+    // Out of the tab order: in the active cell (a tab stop) it would be one
+    // more stop before Tab leaves the grid. Alt+ArrowDown / Alt+ArrowUp
+    // expand and collapse the row from the keyboard.
     const chevron = meta.hasChildren
       ? html`<button
           type="button"
           part="tree-toggle"
+          tabindex="-1"
           aria-label=${
             expanded ? this.state.localize('row.collapse') : this.state.localize('row.expand')
           }
@@ -953,6 +976,8 @@ export default class ApexGridCell<T extends object> extends LitElement {
     return html`${this.renderCellBody()}${error}`;
   }
 }
+
+brand(ApexGridCell, 'cell');
 
 declare global {
   interface HTMLElementTagNameMap {

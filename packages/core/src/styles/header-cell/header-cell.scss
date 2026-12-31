@@ -292,21 +292,63 @@ $header-separator-color: var(--header-separator-color, var(--_ag-header-separato
 }
 
 // Resize handle: a 3px vertical bar inset 6px top/bottom, transparent until
-// the header cell is hovered, then brand-tinted. `col-resize` cursor.
+// the header cell is hovered, then brand-tinted. `col-resize` cursor. The bar
+// is painted by `::after` so the hit area can be wider than it (see below).
+// `touch-action: none`: a press here always resizes, so the browser must not
+// take the drag for a pan and cancel the pointer.
 [part~='resizable'] {
     width: 3px;
     position: absolute;
     inset-block: 6px;
     inset-inline-end: 0;
-    border-radius: 2px;
-    background: transparent;
     cursor: col-resize;
     z-index: var(--z-index-base);
-    transition: background-color var(--_ag-dur-fast) var(--_ag-ease);
+    touch-action: none;
+
+    &::after {
+        content: '';
+        position: absolute;
+        inset-block: 0;
+        inset-inline-end: 0;
+        inline-size: 3px;
+        border-radius: 2px;
+        background: transparent;
+        transition: background-color var(--_ag-dur-fast) var(--_ag-ease);
+    }
 }
 
-:host(:hover) [part~='resizable'] {
+:host(:hover) [part~='resizable']::after {
     background: color-mix(in srgb, var(--_ag-brand) 28%, transparent);
+}
+
+// A finger cannot find a 3px target: on a coarse pointer the handle is a 16px
+// transparent hit area with the same 3px bar on its inline-end edge. It stays
+// inside the cell (past the edge it would add scroll width after the last
+// column), so on a resizable column the content gives up that strip: its
+// inline-end padding grows to the 16px handle plus the 4px hit area the
+// trailing action button keeps around its box, and a tap anywhere on the
+// button reaches it. The actions also stack above the handle, so a smaller
+// padding set through `::part(content)` still leaves the buttons whole.
+@media (pointer: coarse) {
+    [part~='resizable'] {
+        width: 16px;
+    }
+
+    :host([data-resizable]) [part~='content'] {
+        padding-inline-end: max(var(--_ag-cell-pad-x), 20px);
+    }
+
+    :host([data-resizable]) [part~='actions'] {
+        position: relative;
+        z-index: calc(var(--z-index-base) + 1);
+    }
+}
+
+// With no hover the bar would never show, so it stays visible.
+@media (hover: none), (pointer: coarse) {
+    [part~='resizable']::after {
+        background: color-mix(in srgb, var(--_ag-brand) 28%, transparent);
+    }
 }
 
 // Filter icon button — always visible when the column has filtering enabled.

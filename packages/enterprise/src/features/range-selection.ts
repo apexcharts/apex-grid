@@ -1,6 +1,6 @@
 import {
+  type ActiveChangeSource,
   type ActiveNode,
-  ApexGrid,
   type CellDecoration,
   type CellDecorator,
   type CellDecoratorContext,
@@ -13,9 +13,15 @@ import {
   type GridFeatureModule,
   type GridHost,
   getDisplayColumns,
+  isApexGrid,
   isRTL,
+  isTouchPointer,
   PIPELINE,
+  pressOwned,
   type StateController,
+  sameNode,
+  TouchHold,
+  TouchPanBlocker,
 } from 'apex-grid/internal';
 import type { ReactiveController } from 'lit';
 import { toFiniteNumber as toNumber } from './aggregation.js';
@@ -202,7 +208,7 @@ function sameBounds(a: RangeBounds, b: RangeBounds): boolean {
  */
 function owningGrid(node: Node | null | undefined): Node | null {
   for (let at = node ?? null; at; at = at.parentNode ?? (at as ShadowRoot).host ?? null) {
-    if (at instanceof ApexGrid) return at;
+    if (isApexGrid(at)) return at;
     if ((at as Element).hasAttribute?.('editing')) return null;
   }
   return null;
@@ -279,18 +285,72 @@ export class RangeSelectionController<T extends object>
   /** The `pointerId` of the press that started the current drag. */
   #dragPointerId: number | undefined;
 
+  /**
+   * A touch press (a finger, or a pen that pans) held back by the core
+   * long-press rule ({@link TouchHold}). Released within the slop it is a
+   * tap, applied at its pointerup. A pan cancels the pointer or moves it past
+   * the slop first and drops it, so scrolling the grid with a finger selects
+   * nothing. Resting until the hold arms, it anchors a range on the pressed
+   * cell and becomes {@link #touchDrag}.
+   */
+  #pendingPress: {
+    interaction: CellInteraction<T>;
+    ref: CellRef;
+    pointerId: number;
+    hold: TouchHold;
+    /** The element the browser captured the touch to (the one it pressed). */
+    capture: Element | null;
+  } | null = null;
+
+  /**
+   * The armed long press driving a select drag: dragging extends the range
+   * like a mouse drag, and its touch moves are held so the grid does not pan.
+   * Released without moving, it opens the context menu it held back.
+   */
+  #touchDrag: TouchHold | null = null;
+
+  /** Holds the touch moves of an armed long press, while range selection is on. */
+  readonly #panBlocker: TouchPanBlocker;
+
+  /**
+   * The cell the last applied press landed on, until the click that follows
+   * it (or the next key) has passed. The grid's own click handler moves the
+   * active cell there, and that move is the press's, not navigation, so it
+   * must not collapse what a Shift-press just extended.
+   */
+  #pressedCell: CellRef | null = null;
+
+  /**
+   * Set when a click on a row's checkbox, expansion toggle or group row put
+   * the cursor on a cell outside every range, until the range or the cursor
+   * changes again. Shift+Arrow then starts from the cursor, as the next
+   * plain arrow does, rather than from a range corner the user left.
+   */
+  #cursorOff = false;
+
+  /**
+   * Whether the grid is in the document. A grid moved while focused puts its
+   * active cell back on reconnect, which is not the user navigating.
+   */
+  #connected = false;
+
   constructor(
     private host: GridHost<T>,
     private state: StateController<T>
   ) {
+    this.#panBlocker = new TouchPanBlocker(host as unknown as HTMLElement, () => this.#touchDrag);
     host.addController(this);
+    state.navigation.onActiveChange((to, from, source) => this.#activeMoved(from, to, source));
   }
 
   // --- lifecycle -----------------------------------------------------------
 
   public hostConnected(): void {
+    this.#connected = true;
     const el = this.host as unknown as HTMLElement;
     el.addEventListener('keydown', this.#onKeydown);
+    el.addEventListener('focusin', this.#onFocusIn);
+    el.addEventListener('click', this.#onClick);
     // Range extension listens in the *capture* phase, unlike everything else
     // here. The grid's own navigation is bound on `<apex-virtualizer>` inside
     // the shadow root, so a bubbling listener would only see Shift+Arrow after
@@ -306,6 +366,7 @@ export class RangeSelectionController<T extends object>
     // not at the focused grid, so they are heard there.
     globalThis.document?.addEventListener('copy', this.#onClipboard);
     globalThis.document?.addEventListener('paste', this.#onClipboard);
+    this.#panBlocker.listen(this.enabled);
   }
 
   /** Drops the column index each render may have outdated (see #colIndex). */
@@ -318,22 +379,38 @@ export class RangeSelectionController<T extends object>
     if (this.#copied?.source && this.#copied.source.data !== this.host.data) {
       this.#copied.source = null;
     }
+    // The blocker makes every touch on the grid wait for the page before it
+    // scrolls, so a grid with range selection off does not carry it.
+    this.#panBlocker.listen(this.enabled && this.#connected);
   }
 
   public hostDisconnected(): void {
+    this.#connected = false;
     const el = this.host as unknown as HTMLElement;
     el.removeEventListener('keydown', this.#onKeydown);
+    el.removeEventListener('focusin', this.#onFocusIn);
+    el.removeEventListener('click', this.#onClick);
     el.removeEventListener('keydown', this.#onExtendKeydown, true);
     globalThis.removeEventListener?.('pointerup', this.#onWindowPointerUp);
     globalThis.removeEventListener?.('pointercancel', this.#onWindowPointerCancel);
     globalThis.document?.removeEventListener('copy', this.#onClipboard);
     globalThis.document?.removeEventListener('paste', this.#onClipboard);
+    this.#panBlocker.listen(false);
     // A drag cut short by the grid leaving the page is abandoned, not
     // committed: the next pointerup after a reconnect is someone else's.
     this.#abortDrag();
   }
 
-  #onWindowPointerUp = (): void => {
+  #onWindowPointerUp = (event: PointerEvent): void => {
+    // Another finger lifting leaves a touch press to its own pointer.
+    if (this.#touchOwned(event)) return;
+    // A held press whose pointerup missed this grid's cells was no tap here.
+    if (this.#pendingPress) this.#dropPress();
+    // A long press lifted off the cells ends as it would on one.
+    if (this.#touchDrag) {
+      this.#endTouchDrag();
+      return;
+    }
     if (this.#mode === 'fill') this.#commitFill();
     this.#mode = 'idle';
     this.#endDrag();
@@ -342,7 +419,15 @@ export class RangeSelectionController<T extends object>
   #onWindowPointerCancel = (event: PointerEvent): void => {
     // Only the pointer that pressed: a touch cancelled elsewhere on the
     // page leaves a mouse drag running.
-    if (this.#mode === 'idle' || event.pointerId !== this.#dragPointerId) return;
+    if (event.pointerId !== this.#dragPointerId) return;
+    // A held touch press (the browser took it for a pan) was never applied:
+    // dropping it leaves the selection and active cell as they were. An armed
+    // long press ends like a cancelled mouse drag, its context menu dropped.
+    if (this.#pendingPress) {
+      this.#dropPress();
+      return;
+    }
+    if (this.#mode === 'idle') return;
     this.#abortDrag();
     this.#commit();
   };
@@ -350,15 +435,108 @@ export class RangeSelectionController<T extends object>
   /**
    * Abandons any drag in progress without applying it: back to idle, the
    * fill source and preview dropped (so a stale preview no longer stands in
-   * for the selection), pointer tracking and auto-scroll stopped. Every way
-   * a drag can end other than its own pointerup goes through here.
+   * for the selection), a held touch press or armed long press dropped (its
+   * context menu with it), pointer tracking and auto-scroll stopped. Every
+   * way a drag can end other than its own pointerup goes through here.
    */
   #abortDrag(): void {
     this.#mode = 'idle';
     this.#fillSource = null;
     this.#fillPreview = null;
+    this.#dropPress();
+    this.#touchDrag?.cancel();
+    this.#touchDrag = null;
     this.#endDrag();
   }
+
+  /**
+   * Collapses the range onto the active cell when anything other than a
+   * range gesture moves it: plain arrows, Home/End, the Page keys,
+   * Ctrl/Cmd+Home/End, Tab out of an editor. Copy and paste then act on the
+   * cell the user is on, as in a spreadsheet. Shift+Arrow extension never
+   * moves the active cell, and a press sets it itself ({@link #pressedCell}).
+   * A click on a row's checkbox or expansion toggle (`source` `'row'`) moves
+   * the cursor to that row but is no move through the cells: the range
+   * stays, as it would for any other control in the row, and the next key
+   * collapses it onto the cursor (Shift+Arrow extends from the cursor, see
+   * {@link #cursorOff}). On a pinned row or a detail panel, which a range
+   * cannot cover, the range clears instead of staying behind on cells the
+   * user left.
+   */
+  #activeMoved(from: ActiveNode<T>, to: ActiveNode<T>, source: ActiveChangeSource): void {
+    if (source === 'row') {
+      this.#cursorOff = this.hasSelection() && !this.#covers(to);
+      return;
+    }
+    this.#cursorOff = false;
+    // A negative row is no cell: the grid let go of its cursor (disconnected,
+    // or nothing left to point at).
+    if (!this.enabled || !this.#connected || to.row < 0 || sameNode(from, to)) return;
+    if (to.band || to.detail) {
+      this.clearSelection();
+      return;
+    }
+    const col = this.#keyIndex(to.column);
+    if (col < 0) return;
+    const pressed = this.#pressedCell;
+    if (pressed && pressed.row === to.row && pressed.col === col) return;
+    const ref: CellRef = { row: to.row, col };
+    const single =
+      this.#additional.length === 0 &&
+      this.#anchor?.row === ref.row &&
+      this.#anchor.col === ref.col &&
+      this.#focus?.row === ref.row &&
+      this.#focus.col === ref.col;
+    if (single) return;
+    // A one-cell range stepping to the next cell (holding an arrow key) only
+    // changes how those two cells are decorated, so only they are redone.
+    const [only, ...more] = this.getRanges();
+    const oneCell = !only || (!more.length && only.top === only.bottom && only.left === only.right);
+    const changed = only ? [{ row: only.top, col: only.left }, ref] : [ref];
+    this.#additional = [];
+    this.#anchor = ref;
+    this.#focus = ref;
+    this.#abortDrag();
+    this.#commit(oneCell ? changed : undefined);
+  }
+
+  /** Whether a range covers the body cell at `node`. */
+  #covers(node: ActiveNode<T>): boolean {
+    if (node.band || node.detail || node.row < 0) return false;
+    const col = this.#keyIndex(node.column);
+    return this.getRanges().some(
+      (b) => node.row >= b.top && node.row <= b.bottom && col >= b.left && col <= b.right
+    );
+  }
+
+  /**
+   * A body cell taking focus with no range selected (Tab back into the grid
+   * after the range was cleared) seeds a one-cell range at the active cell,
+   * so a keyboard user has a selection to copy before ever clicking.
+   */
+  #onFocusIn = (event: FocusEvent): void => {
+    if (!this.enabled || this.hasSelection() || !this.#isOwnBodyEvent(event)) return;
+    // The focus a click on a row's checkbox, expansion toggle or group row
+    // hands to the row belongs to that click, which selects nothing.
+    if (this.state.navigation.focusingRow) return;
+    // Only the active cell or the body itself: a pressed cell takes focus
+    // before its click moves the active cell there, which settles the range.
+    const origin = event.composedPath()[0] as {
+      column?: { key: unknown };
+      row?: { index: number; band?: unknown };
+    };
+    const active = this.state.active;
+    const onActive =
+      origin.column && origin.row
+        ? !origin.row.band && origin.row.index === active.row && origin.column.key === active.column
+        : origin === this.state.scrollContainer;
+    if (onActive && this.#seedFromActive()) this.#commit();
+  };
+
+  /** The click after a press has run the grid's handler: the press is over. */
+  #onClick = (): void => {
+    this.#pressedCell = null;
+  };
 
   /**
    * Keyboard range extension: Shift+Arrows grow or shrink the selection one
@@ -375,6 +553,9 @@ export class RangeSelectionController<T extends object>
    * arrow navigation would move the active cell out from under the range.
    */
   #onExtendKeydown = (event: KeyboardEvent): void => {
+    // A key ends whatever press came before it: an active-cell move from here
+    // on is the keyboard's.
+    this.#pressedCell = null;
     if (!this.enabled || event.altKey) return;
     if (!event.shiftKey) return;
     // Ranges index the body's view rows. With the cursor in a pinned band or
@@ -391,7 +572,13 @@ export class RangeSelectionController<T extends object>
     if (!this.#isOwnBodyEvent(event)) return;
 
     const accel = event.ctrlKey || event.metaKey;
-    const from = this.#focus ?? this.#seedFromActive(columns);
+    // A row control click that left the cursor outside the range: an extend
+    // key starts from the cursor, which drops the range it left. Any other
+    // Shift key leaves the range alone.
+    const reseed =
+      this.#cursorOff &&
+      ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key);
+    const from = (reseed ? null : this.#focus) ?? this.#seedFromActive(columns);
     if (!from) return;
 
     let next: CellRef | null = null;
@@ -426,7 +613,14 @@ export class RangeSelectionController<T extends object>
     event.stopPropagation();
 
     if (!this.#anchor) this.#anchor = from;
-    if (this.#focus && this.#focus.row === next.row && this.#focus.col === next.col) return;
+    if (this.#focus && this.#focus.row === next.row && this.#focus.col === next.col) {
+      // Against the edge: a reseed still replaced the range with the cursor.
+      if (reseed) {
+        this.#abortDrag();
+        this.#commit();
+      }
+      return;
+    }
     this.#focus = next;
     this.#abortDrag();
     this.#commit();
@@ -463,12 +657,13 @@ export class RangeSelectionController<T extends object>
 
   /**
    * Seeds anchor and focus at the grid's active cell so a first Shift+Arrow
-   * starts a range. Returns `null` when nothing is focused or the active
-   * column is not currently visible.
+   * starts a range. Returns `null` when nothing is active, the active cell is
+   * on a pinned row or a detail panel (outside the body rows a range indexes),
+   * or its column is not currently visible.
    */
-  #seedFromActive(columns: ColumnConfiguration<T>[]): CellRef | null {
+  #seedFromActive(columns: ColumnConfiguration<T>[] = this.#visibleColumns()): CellRef | null {
     const active = this.state.active;
-    if (!active) return null;
+    if (!active || active.row < 0 || active.band || active.detail) return null;
     const col = columns.findIndex((column) => String(column.key) === String(active.column));
     if (col < 0) return null;
     const ref: CellRef = { row: active.row, col };
@@ -478,14 +673,28 @@ export class RangeSelectionController<T extends object>
     return ref;
   }
 
+  /**
+   * Whether there is a range to act on, seeding a one-cell range at the
+   * active cell when there is none, so copy, paste and fill reach the cell
+   * the user is on even when nothing was ever selected.
+   */
+  #ensureRange(): boolean {
+    if (this.hasSelection()) return true;
+    if (!this.enabled || !this.#seedFromActive()) return false;
+    this.#commit();
+    return true;
+  }
+
   #onKeydown = (event: KeyboardEvent): void => {
-    if (!this.enabled || !this.hasSelection() || !this.#isOwnBodyEvent(event)) return;
-    if (event.key === 'Escape') {
+    const key = event.key.toLowerCase();
+    const clipboard = (event.ctrlKey || event.metaKey) && (key === 'c' || key === 'v');
+    if (!this.enabled || (!clipboard && event.key !== 'Escape')) return;
+    if (!this.#isOwnBodyEvent(event)) return;
+    if (!clipboard) {
       this.clearSelection();
       return;
     }
-    const key = event.key.toLowerCase();
-    if (!(event.ctrlKey || event.metaKey) || (key !== 'c' && key !== 'v')) return;
+    if (!this.#ensureRange()) return;
     // The key is left to the browser: its copy or paste event carries the
     // clipboard with no secure origin or permission needed (#onClipboard).
     // Where none follows (some browsers send none without a text selection),
@@ -508,11 +717,12 @@ export class RangeSelectionController<T extends object>
   #onClipboard = (event: ClipboardEvent): void => {
     const data = event.clipboardData;
     const path = event.composedPath();
-    if (!this.enabled || !this.hasSelection() || !data) return;
+    if (!this.enabled || !data) return;
     // Aimed at the document rather than the grid, it belongs to whatever
     // holds focus.
     const own = path.includes(this.host as unknown as HTMLElement);
     if (!this.#isOwnBodyEvent(event, own ? path[0] : deepActiveElement(), !own)) return;
+    if (!this.#ensureRange()) return;
     this.#clipboardKey = null;
     if (event.type === 'paste') {
       event.preventDefault();
@@ -540,14 +750,49 @@ export class RangeSelectionController<T extends object>
 
     switch (interaction.kind) {
       case 'down': {
+        const event = interaction.originalEvent;
         // Primary button only; let right-click / middle-click pass through.
-        if (interaction.originalEvent.button !== 0) return;
+        if (event.button !== 0) return;
+        const touch = isTouchPointer(event);
+        // A second finger while a touch press waits or drags is a browser
+        // gesture (a pinch): both presses are dropped, and nothing arms.
+        const second =
+          touch &&
+          (this.#pendingPress !== null || this.#touchDrag !== null) &&
+          event.pointerId !== this.#dragPointerId;
+        const armed = this.#touchDrag !== null;
         // A new press ends whatever drag came before it without applying it.
         this.#abortDrag();
-        this.#dragPointerId = interaction.originalEvent.pointerId;
+        if (second) {
+          this.#dragPointerId = undefined;
+          // The range the long press anchored stands; its drag chrome goes.
+          if (armed) this.state.bumpDecoration();
+          return;
+        }
+        this.#dragPointerId = event.pointerId;
+
+        // A finger may be starting a pan: the press waits for the long-press
+        // rule to say whether it is a tap, a pan or a range drag.
+        if (touch) {
+          const path = event.composedPath();
+          const origin = path[0];
+          this.#pendingPress = {
+            interaction,
+            ref,
+            pointerId: event.pointerId,
+            capture: origin instanceof Element ? origin : null,
+            // A later press drops this one first, which cancels its hold. On
+            // a link, a control, editable content or an open editor (the
+            // core rule every drag surface follows) the press is only a tap.
+            hold: new TouchHold(event, pressOwned(path) ? null : () => this.#armPress()),
+          };
+          return;
+        }
 
         // Grabbing the fill handle starts a fill-drag rather than a selection.
         if (this.#isHandleGrab(interaction, ref)) {
+          // The click that follows lands on this cell; it is no navigation.
+          this.#pressedCell = ref;
           this.#fillSource = this.#activeBounds();
           this.#fillPreview = this.#fillSource;
           this.#mode = 'fill';
@@ -556,32 +801,22 @@ export class RangeSelectionController<T extends object>
           return;
         }
 
-        // Move the grid's active (focused) cell to the pressed cell so an earlier click's active
-        // outline doesn't linger outside the new selection. A Shift-extend keeps the existing
-        // anchor active, matching spreadsheet behavior.
-        if (!(interaction.shiftKey && this.#anchor)) {
-          this.state.active = { column: interaction.column.key, row: interaction.rowIndex };
-        }
-
-        const additive = (interaction.ctrlKey || interaction.metaKey) && !interaction.shiftKey;
-        if (interaction.shiftKey && this.#anchor) {
-          this.#focus = ref;
-        } else if (additive) {
-          const current = this.#activeBounds();
-          if (current) this.#additional.push(current);
-          this.#anchor = ref;
-          this.#focus = ref;
-        } else {
-          this.#additional = [];
-          this.#anchor = ref;
-          this.#focus = ref;
-        }
+        this.#press(interaction, ref);
         this.#mode = 'select';
         this.#beginDrag();
         this.#commit();
         return;
       }
       case 'over': {
+        // A press still waiting on its hold selects nothing yet; past the
+        // slop it is a pan and is dropped. An armed one drags as a mouse does.
+        // Another pointer's moves leave a touch press to its own finger.
+        if (this.#touchOwned(interaction.originalEvent)) return;
+        const pending = this.#pendingPress;
+        if (pending) {
+          if (pending.hold.move(interaction.originalEvent) === 'pan') this.#dropPress();
+          return;
+        }
         if (this.#mode === 'fill' && this.#fillSource) {
           this.#fillPreview = this.#computeFillPreview(this.#fillSource, ref);
           this.#commit();
@@ -594,6 +829,24 @@ export class RangeSelectionController<T extends object>
         return;
       }
       case 'up': {
+        const event = interaction.originalEvent;
+        if (this.#touchOwned(event)) return;
+        const pending = this.#pendingPress;
+        if (pending) {
+          // A tap: the press applies now, as one selection change.
+          this.#dropPress();
+          if (!pending.hold.travelled(event)) {
+            this.#press(pending.interaction, pending.ref);
+            this.#commit();
+          }
+          return;
+        }
+        if (this.#touchDrag) {
+          this.#endTouchDrag();
+          return;
+        }
+        // A touch that panned or was dropped has nothing to end or announce.
+        if (isTouchPointer(event) && this.#mode === 'idle') return;
         if (this.#mode === 'fill') this.#commitFill();
         this.#mode = 'idle';
         this.#endDrag();
@@ -601,6 +854,103 @@ export class RangeSelectionController<T extends object>
         return;
       }
     }
+  }
+
+  /**
+   * Applies a press on `ref`: Shift extends from the anchor, Ctrl/Cmd adds a
+   * range beside the current ones, anything else starts a new one-cell range.
+   */
+  #press(interaction: CellInteraction<T>, ref: CellRef): void {
+    // The grid's click handler moves the active cell to this cell next, which
+    // must not count as navigation (see #activeMoved).
+    this.#pressedCell = ref;
+    const extend = interaction.shiftKey && this.#anchor;
+    // Move the grid's active (focused) cell to the pressed cell so an earlier click's active
+    // outline doesn't linger outside the new selection. A Shift-extend keeps the existing
+    // anchor active, matching spreadsheet behavior.
+    if (!extend) {
+      this.state.active = { column: interaction.column.key, row: interaction.rowIndex };
+    }
+
+    const additive = (interaction.ctrlKey || interaction.metaKey) && !interaction.shiftKey;
+    if (extend) {
+      this.#focus = ref;
+    } else if (additive) {
+      const current = this.#activeBounds();
+      if (current) this.#additional.push(current);
+      this.#anchor = ref;
+      this.#focus = ref;
+    } else {
+      this.#additional = [];
+      this.#anchor = ref;
+      this.#focus = ref;
+    }
+  }
+
+  /** Whether a touch press waits or drags for a pointer other than `event`'s. */
+  #touchOwned(event: PointerEvent): boolean {
+    return (
+      (this.#pendingPress !== null || this.#touchDrag !== null) &&
+      event.pointerId !== this.#dragPointerId
+    );
+  }
+
+  /** Drops a held touch press unapplied, ending its hold. */
+  #dropPress(): void {
+    this.#pendingPress?.hold.cancel();
+    this.#pendingPress = null;
+  }
+
+  /**
+   * The held press rested until its hold armed: it anchors a range on the
+   * pressed cell now (one range event) and drags like a mouse press from
+   * here, its touch moves held so the grid does not pan.
+   */
+  #armPress(): void {
+    const press = this.#pendingPress;
+    if (!press) return;
+    this.#pendingPress = null;
+    // Range selection was turned off while the finger rested: no range drag,
+    // and nothing held back.
+    if (!this.enabled) {
+      press.hold.cancel();
+      return;
+    }
+    this.#touchDrag = press.hold;
+    // The browser captures a touch to the element it pressed, so every move
+    // would name that cell. Released, the moves land on the cells under the
+    // finger and extend the range across them.
+    try {
+      press.capture?.releasePointerCapture(press.pointerId);
+    } catch {
+      /* the pointer is gone; its pointerup or pointercancel ends the drag */
+    }
+    this.#press(press.interaction, press.ref);
+    // A tap or a mouse press leaves focus on the cell it pressed, through its
+    // mousedown and click; a long press fires neither. Focus goes to the
+    // active cell now, while it is still under the finger, so a hardware
+    // keyboard's arrows and copy shortcut act on the range from here.
+    this.state.navigation.focusActiveCell();
+    this.#mode = 'select';
+    this.#beginDrag();
+    this.#commit();
+  }
+
+  /**
+   * Ends an armed long press at its pointerup. Dragged, it ends as a mouse
+   * drag does. Lifted where it rested, the range it anchored stands, and the
+   * context menu the platform fired during the hold opens now.
+   */
+  #endTouchDrag(): void {
+    const hold = this.#touchDrag;
+    if (!hold) return;
+    this.#touchDrag = null;
+    this.#mode = 'idle';
+    this.#endDrag();
+    // Back to idle the fill handle shows again; a still press changed no range.
+    if (hold.moved) this.#commit();
+    else this.state.bumpDecoration();
+    hold.release();
   }
 
   // --- CellDecorator -------------------------------------------------------
@@ -917,10 +1267,12 @@ export class RangeSelectionController<T extends object>
   }
 
   /**
-   * Copies the selection to the clipboard as TSV. Resolves `false` when there's
-   * nothing selected or the clipboard API is unavailable/blocked.
+   * Copies the selection to the clipboard as TSV, the active cell when nothing
+   * is selected. Resolves `false` when there is neither or the clipboard API
+   * is unavailable/blocked.
    */
   public async copySelection(): Promise<boolean> {
+    if (!this.#ensureRange()) return false;
     const copy = this.#capture();
     if (!copy || !(await writeClipboard(copy.tsv))) return false;
     this.#copiedHere(copy);
@@ -964,11 +1316,11 @@ export class RangeSelectionController<T extends object>
    * rows only, skipping group headers and totals; a line that lands on a row
    * the server has not sent yet is dropped. Values are coerced to the
    * target column's type. Columns the editing rules do not let the user edit
-   * are skipped, and cells beyond the data/columns are clipped. No-op without
-   * an active range.
+   * are skipped, and cells beyond the data/columns are clipped. With no range
+   * it pastes at the active cell; with neither it does nothing.
    */
   public pasteText(text: string): void {
-    if (!this.enabled || !text) return;
+    if (!this.enabled || !text || !this.#ensureRange()) return;
     const start = this.#activeBounds();
     if (!start) return;
 
@@ -1057,10 +1409,11 @@ export class RangeSelectionController<T extends object>
    * Fills from the active range toward `to` (row + column key) — the
    * programmatic equivalent of dragging the fill handle. Extends along the
    * dominant axis only; numeric source lines extrapolate a linear series,
-   * everything else tiles (repeats) the source pattern.
+   * everything else tiles (repeats) the source pattern. With no range the
+   * active cell is the source.
    */
   public fillTo(to: { row: number; column: string }): void {
-    if (!this.enabled) return;
+    if (!this.enabled || !this.#ensureRange()) return;
     const source = this.#activeBounds();
     if (!source) return;
     const targetCol = this.#visibleColumns().findIndex((c) => String(c.key) === to.column);
@@ -1100,6 +1453,11 @@ export class RangeSelectionController<T extends object>
   #columnIndex: { source: ColumnConfiguration<T>[]; index: Map<unknown, number> } | null = null;
 
   #colIndex(column: ColumnConfiguration<T>): number {
+    return this.#keyIndex(column.key);
+  }
+
+  /** {@link #colIndex} by column key. */
+  #keyIndex(key: unknown): number {
     const source = this.host.columns;
     if (this.#columnIndex?.source !== source) {
       const index = new Map<unknown, number>();
@@ -1109,7 +1467,7 @@ export class RangeSelectionController<T extends object>
       });
       this.#columnIndex = { source, index };
     }
-    return this.#columnIndex.index.get(column.key) ?? -1;
+    return this.#columnIndex.index.get(key) ?? -1;
   }
 
   /** The formula controller, when the formula module is registered on this grid. */
@@ -1382,6 +1740,12 @@ export class RangeSelectionController<T extends object>
 
   #onWindowPointerMove = (event: PointerEvent): void => {
     if (this.#mode !== 'select' && this.#mode !== 'fill') return;
+    if (this.#touchDrag) {
+      // Only the long press's own finger drives it; one that moves past the
+      // slop is a drag, not a press for the menu.
+      if (event.pointerId !== this.#dragPointerId) return;
+      this.#touchDrag.move(event);
+    }
     this.#dragPointer = { x: event.clientX, y: event.clientY };
     this.#ensureAutoScroll();
   };
@@ -1552,9 +1916,21 @@ export class RangeSelectionController<T extends object>
     return host;
   }
 
-  /** Re-decorate cells and notify listeners (status bar / app) of the change. */
-  #commit(): void {
-    this.state.bumpDecoration();
+  /**
+   * Re-decorate cells and notify listeners (status bar / app) of the change.
+   * `cells`, when given, are the only cells whose decoration changed (see
+   * #activeMoved), and only they are redone; otherwise every rendered cell is.
+   */
+  #commit(cells?: readonly CellRef[]): void {
+    this.#cursorOff = false;
+    if (cells) {
+      const columns = this.#visibleColumns();
+      this.state.redecorate(
+        cells.flatMap(({ row, col }) => (columns[col] ? [{ row, column: columns[col].key }] : []))
+      );
+    } else {
+      this.state.bumpDecoration();
+    }
     const bounds = this.#activeBounds();
     const detail: RangeChangedDetail = {
       bounds,

@@ -1,4 +1,5 @@
 import { type GridLocaleKey, type GridLocaleText, localize } from 'apex-grid';
+import { viewportSize } from 'apex-grid/internal';
 import { html, nothing, type ReactiveController, type ReactiveControllerHost } from 'lit';
 
 /** One arrow key press moves or resizes a panel this many pixels. */
@@ -50,12 +51,6 @@ function arrowDelta(event: KeyboardEvent): readonly [number, number] | null {
 const clamp = (value: number, min: number, max: number): number =>
   Math.max(min, Math.min(value, max));
 
-/** The layout viewport a fixed panel is placed in, without scrollbars. */
-function viewport(): { width: number; height: number } {
-  const doc = document.documentElement;
-  return { width: doc.clientWidth || innerWidth, height: doc.clientHeight || innerHeight };
-}
-
 const isRtl = (el: Element): boolean => getComputedStyle(el).direction === 'rtl';
 
 /**
@@ -86,7 +81,8 @@ function pin(panel: HTMLElement): DOMRect {
 
 /** Place the panel's top-left at (left, top), kept wholly inside the viewport. */
 function moveTo(panel: HTMLElement, rect: DOMRect, left: number, top: number): void {
-  const vp = viewport();
+  // The layout viewport a fixed panel is placed in, without scrollbars, on a quirks-mode page too.
+  const vp = viewportSize(panel.ownerDocument);
   panel.style.left = `${clamp(left, 0, vp.width - rect.width)}px`;
   panel.style.top = `${clamp(top, 0, vp.height - rect.height)}px`;
 }
@@ -98,7 +94,7 @@ function moveTo(panel: HTMLElement, rect: DOMRect, left: number, top: number): v
  * {@link PANEL_MIN_HEIGHT} floor, and the room left to the viewport edge.
  */
 function resizeTo(panel: HTMLElement, rect: DOMRect, width: number, height: number): void {
-  const vp = viewport();
+  const vp = viewportSize(panel.ownerDocument);
   const css = getComputedStyle(panel);
   const rtl = css.direction === 'rtl';
   const room = rtl ? rect.right : vp.width - rect.left;

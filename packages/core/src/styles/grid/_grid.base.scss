@@ -149,10 +149,16 @@ apex-virtualizer {
 // reorder. Positioned `fixed` (viewport-relative) and rendered at the top of
 // the shadow tree so they ride above every header row and pinned band (a fixed
 // element still paints inside its parent's stacking context) and escape the
-// grid's own overflow clip.
+// grid's own overflow clip. Each is a manual popover shown in the top layer,
+// so an ancestor of the grid with a transform, filter or containment cannot
+// become their containing block either. `inset`, `margin` and `padding` drop
+// the UA popover box; the inline `left` / `top` place them.
 [part~='drag-ghost'],
 [part~='row-drag-ghost'] {
     position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 0;
     display: flex;
     align-items: center;
     box-sizing: border-box;

@@ -12,7 +12,9 @@
  */
 export { ApexGrid } from '../components/grid.js';
 export { viewIndexer } from '../controllers/history.js';
+export { type ActiveChangeSource, sameNode } from '../controllers/navigation.js';
 export { gridStateContext, StateController } from '../controllers/state.js';
+export { isApexGrid } from './brand.js';
 export {
   clampRating,
   commitDateInSameShape,
@@ -32,6 +34,7 @@ export {
   formatDisplayText,
   getColumnLabel,
   resolveExportColumns,
+  resolveExportHeaders,
   resolveExportRows,
   resolveExportValue,
 } from './export.js';
@@ -63,6 +66,7 @@ export {
   isRowTransformer,
   isSerializableModule,
 } from './feature-module.js';
+export { readRowId } from './held-records.js';
 export { isComposing, trackCompositions } from './ime.js';
 export { parseLocaleNumberInput, parseNumberInput } from './number-input.js';
 export { registerComponent } from './register.js';
@@ -87,5 +91,8 @@ export {
   serializeRowRefs,
   serializeSort,
 } from './state-snapshot.js';
+export { setInTopLayer, supportsPopover } from './top-layer.js';
+export { isTouchPointer, pressOwned, TouchHold, TouchPanBlocker } from './touch-hold.js';
 export type { ActiveNode, ColumnConfiguration, GridHost, Keys, ToolbarAction } from './types.js';
 export { getDisplayColumns, isRTL } from './utils.js';
+export { viewportSize } from './viewport.js';

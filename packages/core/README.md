@@ -223,6 +223,9 @@ apex-grid {
 > [!TIP]
 > `import 'apex-grid/styles.css'` ships a default rule that sets `height: 100%` with a `min-height: 240px` fallback.
 
+> [!NOTE]
+> **Very large data needs a bounded height.** A grid with a bounded height scrolls its own rows, and reaches every one of them however many there are. A grid sized to its rows instead (`height: auto`, scrolled by the page or by a container around it) grows with its rows only up to 8,200,000px, the most every browser lays out: past about 227,000 rows at the default 36px row height (`--ag-row-h`), the rows below that height are never shown. Give a grid that may hold more rows than that a bounded height.
+
 > [!IMPORTANT]
 > **Do not set `display` on `<apex-grid>`.** The component declares `:host { display: grid }` internally for its track layout (header / filter / body). Any consumer rule that sets `display` (including `block`, `flex`, `inline-block`) collapses the grid. If you accidentally do this, the grid emits a one-shot `console.warn` at startup pointing here.
 
@@ -242,6 +245,7 @@ With the element registered and the host sized, you should see:
 |---|---|
 | Want a different look / brand color | Step 3: override the `--ag-*` CSS variables |
 | Only ~3 rows visible regardless of data size | Step 4: no bounded height, **or** consumer CSS sets `display` on `<apex-grid>` (check console for the warning) |
+| Scrolling to the end stops short of the last rows (above about 227,000 rows) | Step 4: the grid is sized to its rows (`height: auto`) and scrolled by the page; give it a bounded height |
 | `<apex-grid>` blank tag in DOM | Step 2: element not registered |
 | Columns shown as literal `[object Object]` | `columns=` used as an attribute; must be a **property** (`.columns=${...}` in Lit, `[columns]=` in Angular, `:columns.prop=` in Vue, `el.columns = ...` in vanilla JS) |
 
@@ -369,6 +373,8 @@ await grid.moveColumn('email', 'name', 'after');
 ```
 
 Per-column opt-out: `{ key: 'id', reorderable: false }`. Reordering is constrained to the column's own pinning group (start / unpinned / end). Events: `columnMoving` (cancellable), `columnMoved`. Attribute: `column-reordering`.
+
+On a touch screen a swipe that starts on a header still scrolls the grid. To drag a column, press and hold its header for about a third of a second until it lifts, then move. A hold that lifts without moving drags nothing; with a context menu module (such as the enterprise grid's), its menu opens as the finger lifts where the platform fires a long-press menu (Android, not iOS). A pen drags at once, as a mouse does, unless the device has a touch screen. The resize handle drags straight away, and on a coarse pointer it has a wider touch target, its bar stays visible, and the header's buttons move inward to stay clear of it.
 
 ### Column separators
 
@@ -498,7 +504,15 @@ it moves. Keys, with editing enabled where relevant:
 | Enter / Tab (while editing) | Commit (Tab commits and moves) |
 | Escape (while editing) | Cancel the edit |
 | Space | Toggle row selection (selection column) |
+| Alt+ArrowDown / Alt+ArrowUp | Expand / collapse the active row: a detail row (also with its open panel focused) or a tree parent |
 | Ctrl/Cmd+Z / Ctrl/Cmd+Y | Undo / redo (with history enabled) |
+
+The selection checkbox and the expansion and tree chevrons are not tab stops
+of their own, so one Tab from the active cell leaves the grid and Shift+Tab
+comes back to it, unless an expanded row's detail panel holds a control: Tab
+reaches that control first, as described below. Space and Alt+ArrowDown / Alt+ArrowUp reach the same
+actions from the keyboard, and a click on a checkbox or chevron makes its
+row active and keeps focus on the row, so the arrows carry on from there.
 
 Rows run in the order they are shown, which is also their `aria-rowindex`
 order: the rows pinned to the top, the body, then the rows pinned to the
@@ -590,6 +604,10 @@ grid.selectedRows = [data[2]];      // replace selection (goes through `rowSelec
 
 Every row is selectable by default, pinned rows included. `selection.isRowSelectable: (row) => boolean` keeps rows out of the selection (a pinned total row, for example): such a row renders no checkbox and no `aria-selected`, every selection path skips it (clicks, Space, Select all, `selectRow`, `selectedRows = ...`, `setState`), and the header checkbox counts only selectable rows. Reassigning `selection` or `data` drops selected rows the predicate now rejects; a selected row it comes to reject otherwise (pinned or edited in place) keeps its checkbox until deselected.
 
+Replacing `grid.data` carries the selection onto the new rows, so the checkboxes, `selectedRows`, `getState()` and a `source: 'selected'` export agree with the rows on screen. A selected row that is still in the new data stays selected (so do rows a row model keeps cached, such as those under a collapsed server-side group). One that left is deselected, unless `rowId` is set and the new data has a record with its id: the selection then moves to that record. So with `rowId`, a refresh that hands back copies of the selected records keeps them selected and fires nothing; without it, copies are new rows, and the selected rows they replace leave the selection. Rows that leave this way are reported by `rowSelected` alone (there is no `rowSelecting` to cancel), and the live region announces the new count, or that the selection was cleared. A row `rowId` gives no id for (it returns `null` or `undefined`, or throws) is matched only as the same object, so two such rows, unsaved drafts for example, never stand for each other.
+
+With `rowId`, `selectedRows = ...`, `selectRow`, `deselectRow` and `toggleRowSelection` take a row object kept from before a refresh as the row it stands for: the selected row with its id, else the record now in the data with its id. A controlled `selectedRows`, such as the React wrapper's prop fed back from `rowSelected`, still holds the old objects after a silent carry, and assigning them again is no change: no `rowSelecting` or `rowSelected` fires and the selection stays on the current records, also when the new data and the old value are assigned together in one render. A selected row the refresh removed is reported once, by `rowSelected` with the row in `removed`, also when the old value is assigned in the same render, and that event updates a controlled value. Without `rowId`, the carry deselects the replaced rows and reports them the same way, once.
+
 Events: `rowSelecting` (cancellable), `rowSelected`.
 
 ### Row pinning (top / bottom)
@@ -613,7 +631,7 @@ grid.rowReordering = { enabled: true };   // add applyToData: true to splice gri
 grid.moveRow(0, 4, 'after');
 ```
 
-By default (`rowReordering.handle`, boolean, default `true`) a six-dot grip handle shows at the start of every reorderable row, and dragging lifts a full-row floating ghost that follows the cursor. Both interaction modes are supported: **handle mode** (only the grip starts a drag, so the rest of the row stays free for selection and editing) and **whole-row mode** (set `handle: false` to drag from anywhere on the row, excluding interactive sub-parts like inputs and buttons). Or use the keyboard: focus a row, **Space** to grab, **Arrow** keys to move, **Space / Enter** to drop, **Esc** to cancel. The grid holds a manual order that is mutually exclusive with sorting (applying a sort clears it, and a move clears the sort). Rows hidden by a filter keep their place when a visible row moves, and the order follows `grid.data` when it is replaced (by `rowId` when set). By default the app persists the order via the `rowMoved` event; set `applyToData: true` to splice `grid.data` directly. Events: `rowMoving` (cancellable), `rowMoved { from, to, position, toIndex, data }`, where `toIndex` is the view index the row lands at.
+By default (`rowReordering.handle`, boolean, default `true`) a six-dot grip handle shows at the start of every reorderable row, and dragging lifts a full-row floating ghost that follows the cursor. Both interaction modes are supported: **handle mode** (only the grip starts a drag, so the rest of the row stays free for selection and editing) and **whole-row mode** (set `handle: false` to drag from anywhere on the row, excluding what keeps its own press: inputs, buttons, links, editable content and an open cell editor). Or use the keyboard: focus a row, **Space** to grab, **Arrow** keys to move, **Space / Enter** to drop, **Esc** to cancel. On a touch screen the grip drags at once; in whole-row mode a swipe still scrolls the grid, and a row drags after a press and hold of about a third of a second (a hold that lifts without moving drags nothing; with a context menu module, such as the enterprise grid's, its menu opens instead where the platform fires a long-press menu, Android but not iOS). The grid holds a manual order that is mutually exclusive with sorting (applying a sort clears it, and a move clears the sort). Rows hidden by a filter keep their place when a visible row moves, and the order follows `grid.data` when it is replaced (by `rowId` when set). By default the app persists the order via the `rowMoved` event; set `applyToData: true` to splice `grid.data` directly. Events: `rowMoving` (cancellable), `rowMoved { from, to, position, toIndex, data }`, where `toIndex` is the view index the row lands at.
 
 ### Row expansion (master-detail)
 
@@ -631,7 +649,11 @@ await grid.collapseAllRows();
 grid.expandedRows;                  // snapshot
 ```
 
-Events: `rowExpanding` (cancellable), `rowExpanded`.
+Replacing `grid.data` keeps expanded rows open the same way selection carries (a row still in the data stays open, and with `rowId` a row that left moves to the new record with its id) and closes the rest, all without events. With `rowId`, `expandedRows = ...`, `expandRow`, `collapseRow` and `toggleRowExpansion` also take a row object kept from before a refresh as the row it stands for, so a controlled `expandedRows` holding old objects whose records are still in the data is no change, also when the new data and the old value are assigned together in one render. A row the refresh removed closes without an event, so a controlled `expandedRows` that still lists it puts it back (expanded, though not in the data) when assigned again after the grid has applied the refresh; drop such rows from the controlled value when you refetch, for example by keeping only rows whose id is in the new data.
+
+Events: `rowExpanding` (cancellable), `rowExpanded`. From the keyboard,
+Alt+ArrowDown expands the active row and Alt+ArrowUp collapses it (also with
+its open panel focused); the chevron is not a tab stop.
 
 ### Tree data (nested rows)
 
@@ -658,7 +680,9 @@ await grid.toggleTreeRow(data[0]);
 await grid.expandAllTreeRows();
 ```
 
-Methods: `toggleTreeRow`, `expandTreeRow`, `collapseTreeRow`, `expandAllTreeRows`, `collapseAllTreeRows`, `isTreeRowExpanded`. Events: `treeRowExpanding` (cancellable), `treeRowExpanded`. When tree mode is active, the grid's `part="table"` element advertises `role="treegrid"`.
+Replacing `grid.data` keeps expanded parents open the way master-detail rows stay open: a parent still in the data stays open, and with `rowId` a parent that left moves to the new record with its id. A synthesized parent (a path level with no row of its own) keeps its expansion, and its selection, while some row still has its path. `defaultExpanded` applies to each parent object the grid has not shown before, so with it set, a copy from a refresh opens to that depth even where the user had collapsed the parent.
+
+Methods: `toggleTreeRow`, `expandTreeRow`, `collapseTreeRow`, `expandAllTreeRows`, `collapseAllTreeRows`, `isTreeRowExpanded`. Events: `treeRowExpanding` (cancellable), `treeRowExpanded`. When tree mode is active, the grid's `part="table"` element advertises `role="treegrid"`. Alt+ArrowDown / Alt+ArrowUp expand / collapse the active parent row from the keyboard, while the plain arrows keep moving between cells.
 
 ### CSV export
 
@@ -671,6 +695,8 @@ const text = grid.exportToCSV({ filename: '' });               // no download, r
 ```
 
 `source` can be `'view'` (default, post-filter/post-sort), `'page'`, `'selected'`, or `'all'`. Per-column opt-out: `{ key: 'secret', exportable: false }`.
+
+With [column groups](#column-groups-spanning-headers), the header of a grouped column names its group first (`Address · City`), so columns that share a label under different groups stay apart in the file. Pass `includeGroupHeaders: false` for the column labels alone. A grid without column groups exports its column labels either way.
 
 > **XLSX (Excel) export** moved to [`apex-grid-enterprise`](https://www.npmjs.com/package/apex-grid-enterprise) in v3. `<apex-grid-enterprise>` adds `grid.exportToXLSX(...)` and an "Export XLSX" entry to this same toolbar menu. CSV stays free.
 
@@ -701,6 +727,8 @@ Rendered automatically above the header row when at least one of `show-quick-fil
 | `export-menu-item` | Menu item |
 
 The search input applies a value 200 ms after the last keystroke; call `setQuickFilter()` from your own input for different timing.
+
+On a grid too narrow for the search and the actions side by side, the actions move to a second row below the search (and wrap among themselves if they still do not fit), so every control stays inside the grid.
 
 ### Theming
 
@@ -822,7 +850,12 @@ Enterprise paste is the exception where the column names its `locale`: there
 the column's own grouping wins, so `1.000` pasted into a `de-DE` column is
 1000, like `1.000.000` and `1.000 €` beside it. The cell editor of a number
 column is a native number input, and the browser folds full-width digits there
-itself.
+itself. Text that input cannot read as a number (Firefox accepts any character
+there, so `1,200` or `$5` can reach it) is never taken as a clear: the editor
+stays open with an "Enter a valid number" error (locale key
+`editor.invalidNumber`), marked `aria-invalid`, and Enter, Tab, focus loss and
+`commitEdit()` are refused until the text reads as a number. Escape cancels,
+and an empty field still commits `null`.
 
 ### Spreadsheet coordinates
 
@@ -954,7 +987,7 @@ See [`demo/state-persistence.html`](../../demo/state-persistence.html) for a sav
 | `designSystem` | `boolean` | `true` | With the `apex-grid/ignite-ui` add-on, `false` turns the Ignite UI colours and font off for this grid (the variant still picks the mode). Reflected as `design-system="off"` |
 | `tokens` | `boolean` | `true` | `false` turns the family `--apx-*` tokens (and, with the add-on, Ignite UI) off for this grid and its content. Reflected as `tokens="off"` |
 | `rowRecycling` | `boolean` | `true` | Re-binds body row elements across records on scroll, sort and filter; `false` restores record-keyed rows. See [Row recycling](#row-recycling). Attr `row-recycling="false"` |
-| `rowId` | `(row: T) => string \| number` |  | Durable row identity for `getState` / `setState` |
+| `rowId` | `(row: T) => string \| number \| null \| undefined` |  | Stable row identity. A `data` replace that hands back copies carries the selection, expanded rows, expanded tree parents, row pins and manual row order onto the records with the same ids, and a stale copy passed to the selection and expansion APIs is taken as the record with its id. `getState` / `setState` capture rows by it. A row it gives no id for (`null`, `undefined`, or it throws) matches only as the same object; rows may share an id |
 | `localeText` | `GridLocaleText` |  | Override map for built-in strings (e.g. `esLocale`) |
 | `canUndo`, `canRedo` | `boolean` |  | Get (history) |
 | `sortExpressions` | `SortExpression<T>[]` |  | Get/set |

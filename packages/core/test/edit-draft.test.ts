@@ -507,6 +507,202 @@ describe('Editing draft', () => {
       expect(F.input(0, 'active')!.checked).to.be.false;
     });
   });
+
+  // Firefox's number input takes any character and reports text it cannot
+  // read ("1,200", "$5", "12k") as value '' with validity.badInput. The test
+  // runner is Chromium, which filters those characters, so the input's
+  // validity is stubbed to report what Firefox reports.
+  describe('unreadable number text', () => {
+    /** Makes the open editor report unreadable text, as Firefox does for "1,200". */
+    function typeUnreadable(input: HTMLInputElement): void {
+      Object.defineProperty(input, 'validity', {
+        configurable: true,
+        get: () => ({ badInput: true, valid: false }),
+      });
+      input.value = '';
+      input.dispatchEvent(
+        new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertFromPaste' })
+      );
+    }
+
+    /** Puts readable text (or none) back into the editor. */
+    function typeReadable(input: HTMLInputElement, text: string): void {
+      delete (input as { validity?: ValidityState }).validity;
+      input.value = text;
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true }));
+    }
+
+    function changes(): unknown[] {
+      const seen: unknown[] = [];
+      F.grid.addEventListener('cellValueChanged', (e) => seen.push(e.detail.value));
+      return seen;
+    }
+
+    function error(key: keyof Row): string | null {
+      return (
+        F.cell(0, key).shadowRoot!.querySelector('[part~="cell-error"]')?.textContent?.trim() ??
+        null
+      );
+    }
+
+    for (const key of ['qty', 'price'] as const) {
+      it(`${key}: Enter keeps the editor open with an error instead of clearing the cell`, async () => {
+        const seen = changes();
+        const before = F.grid.data[0][key];
+        typeUnreadable(await F.open(0, key));
+        await sendKeys({ press: 'Enter' });
+        await F.waitForUpdate();
+        expect(seen, 'nothing committed').to.deep.equal([]);
+        expect(F.grid.data[0][key]).to.equal(before);
+        expect(F.grid.editingCell).to.deep.equal({ rowIndex: 0, columnKey: key });
+        expect(F.cell(0, key).getAttribute('aria-invalid')).to.equal('true');
+        expect(F.cell(0, key).hasAttribute('data-invalid')).to.be.true;
+        expect(F.input(0, key)!.getAttribute('aria-invalid'), 'the editor too').to.equal('true');
+        expect(error(key)).to.equal('Enter a valid number');
+      });
+    }
+
+    it('Tab is refused and keeps focus in the editor', async () => {
+      const seen = changes();
+      const input = await F.open(0, 'qty');
+      typeUnreadable(input);
+      await sendKeys({ press: 'Tab' });
+      await F.waitForUpdate();
+      expect(seen).to.deep.equal([]);
+      expect(F.grid.data[0].qty).to.equal(1);
+      expect(F.grid.editingCell).to.deep.equal({ rowIndex: 0, columnKey: 'qty' });
+      expect(F.deepActive()).to.equal(input);
+      expect(error('qty')).to.equal('Enter a valid number');
+    });
+
+    it('focus loss is refused', async () => {
+      const seen = changes();
+      typeUnreadable(await F.open(0, 'qty'));
+      await F.clickOutside();
+      expect(seen).to.deep.equal([]);
+      expect(F.grid.data[0].qty).to.equal(1);
+      expect(F.grid.editingCell).to.deep.equal({ rowIndex: 0, columnKey: 'qty' });
+      expect(F.cell(0, 'qty').getAttribute('aria-invalid')).to.equal('true');
+    });
+
+    it('commitEdit() and editing another cell are refused', async () => {
+      const seen = changes();
+      typeUnreadable(await F.open(0, 'price'));
+      expect(await F.grid.commitEdit()).to.be.false;
+      expect(await F.grid.editCell(1, 'price')).to.be.false;
+      await F.waitForUpdate();
+      expect(seen).to.deep.equal([]);
+      expect(F.grid.data[0].price).to.equal(10);
+      expect(F.grid.editingCell).to.deep.equal({ rowIndex: 0, columnKey: 'price' });
+    });
+
+    it('is ignored while no cell is in edit', async () => {
+      const state = (F.grid as unknown as { stateController: StateController<Row> })
+        .stateController;
+      state.editing.setUnreadableDraft('Enter a valid number');
+      await F.open(0, 'qty');
+      expect(await F.grid.commitEdit()).to.be.true;
+    });
+
+    it('an explicit commit value is not held back', async () => {
+      typeUnreadable(await F.open(0, 'qty'));
+      const state = (F.grid as unknown as { stateController: StateController<Row> })
+        .stateController;
+      expect(await state.editing.commitCell(7)).to.be.true;
+      await F.waitForUpdate();
+      expect(F.grid.data[0].qty).to.equal(7);
+    });
+
+    it('Escape cancels and clears the error', async () => {
+      typeUnreadable(await F.open(0, 'qty'));
+      await sendKeys({ press: 'Enter' });
+      await F.waitForUpdate();
+      await sendKeys({ press: 'Escape' });
+      await F.waitForUpdate();
+      expect(F.grid.editingCell).to.be.null;
+      expect(F.grid.data[0].qty).to.equal(1);
+      expect(F.cell(0, 'qty').hasAttribute('aria-invalid')).to.be.false;
+      expect(error('qty')).to.be.null;
+      // The next edit starts clean.
+      await F.open(0, 'qty');
+      expect(await F.grid.commitEdit()).to.be.true;
+    });
+
+    it('commits once the text reads as a number again', async () => {
+      const seen = changes();
+      const input = await F.open(0, 'qty');
+      typeUnreadable(input);
+      await sendKeys({ press: 'Enter' });
+      await F.waitForUpdate();
+      // More unreadable text keeps the error up.
+      typeUnreadable(input);
+      await F.waitForUpdate();
+      expect(error('qty')).to.equal('Enter a valid number');
+      typeReadable(input, '1200');
+      await F.waitForUpdate();
+      expect(error('qty'), 'the error goes with the unreadable text').to.be.null;
+      expect(input.hasAttribute('aria-invalid')).to.be.false;
+      expect(F.grid.editingCell, 'still editing').to.not.be.null;
+      await sendKeys({ press: 'Enter' });
+      await F.waitForUpdate();
+      expect(seen).to.deep.equal([1200]);
+      expect(F.grid.editingCell).to.be.null;
+      expect(F.cell(0, 'qty').hasAttribute('aria-invalid')).to.be.false;
+    });
+
+    it('a field emptied after unreadable text still clears to null', async () => {
+      const input = await F.open(0, 'price');
+      typeUnreadable(input);
+      typeReadable(input, '');
+      await sendKeys({ press: 'Enter' });
+      await F.waitForUpdate();
+      expect(F.grid.data[0].price).to.equal(null);
+      expect(F.grid.editingCell).to.be.null;
+    });
+
+    it('takes the message from localeText', async () => {
+      F.grid.localeText = { 'editor.invalidNumber': 'Introduzca un número válido' };
+      await F.waitForUpdate();
+      typeUnreadable(await F.open(0, 'qty'));
+      await sendKeys({ press: 'Enter' });
+      await F.waitForUpdate();
+      expect(error('qty')).to.equal('Introduzca un número válido');
+    });
+
+    it('row mode: the row is not committed while the editor holds unreadable text', async () => {
+      F.grid.editing = { enabled: true, mode: 'row', trigger: 'doubleClick' };
+      await F.waitForUpdate();
+      const seen = changes();
+      await F.grid.editRow(0);
+      typeUnreadable(await F.open(0, 'qty'));
+      expect(await F.grid.commitEdit(), 'commitRow refused').to.be.false;
+      expect(await F.grid.editCell(1, 'qty'), 'another row refused').to.be.false;
+      await F.waitForUpdate();
+      expect(seen).to.deep.equal([]);
+      expect(F.grid.data[0].qty).to.equal(1);
+      expect(F.grid.editingRow).to.not.be.null;
+      expect(F.grid.editingCell).to.deep.equal({ rowIndex: 0, columnKey: 'qty' });
+      expect(error('qty')).to.equal('Enter a valid number');
+    });
+
+    it('row mode: corrected text stages without the old error and the row commits', async () => {
+      F.grid.editing = { enabled: true, mode: 'row', trigger: 'doubleClick' };
+      await F.waitForUpdate();
+      await F.grid.editRow(0);
+      const input = await F.open(0, 'qty');
+      typeUnreadable(input);
+      expect(await F.grid.commitEdit()).to.be.false;
+      await F.waitForUpdate();
+      typeReadable(input, '42');
+      await sendKeys({ press: 'Enter' });
+      await F.waitForUpdate();
+      expect(F.grid.editingCell, 'the cell staged its value').to.be.null;
+      expect(F.cell(0, 'qty').hasAttribute('aria-invalid'), 'no stale error').to.be.false;
+      expect(await F.grid.commitEdit()).to.be.true;
+      await F.waitForUpdate();
+      expect(F.grid.data[0].qty).to.equal(42);
+    });
+  });
 });
 
 // Tab after a commit that moves the edited record past the rows the

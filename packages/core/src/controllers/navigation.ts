@@ -2,6 +2,7 @@ import type { ReactiveController } from 'lit';
 import type ApexGridRow from '../components/row.js';
 import { revealWithin, type ScrollInsets } from '../components/virtualizer.js';
 import { SENTINEL_NODE } from '../internal/constants.js';
+import type { PresentedRow, RowAria } from '../internal/feature-module.js';
 import { GRID_BODY, GRID_CELL_TAG, GRID_ROW_TAG } from '../internal/tags.js';
 import type { ActiveNode, ColumnConfiguration, GridHost, Keys } from '../internal/types.js';
 import { getDisplayColumns, isRTL } from '../internal/utils.js';
@@ -30,6 +31,27 @@ export function deepActiveElement(): Element | null {
 export type RowBand = 'top' | 'bottom';
 
 /**
+ * What moved the active cell, as {@link NavigationController.onActiveChange}
+ * reports it: `'keyboard'` for the grid's own navigation keys, `'row'` for a
+ * click on a row's controls outside its cells (its selection checkbox, its
+ * expansion toggle, a group row) that made it the active row, and `'api'`
+ * for every other write through {@link NavigationController.active}: a
+ * cell click, a feature module, Tab out of an editor, a moved grid putting
+ * its cursor back.
+ */
+export type ActiveChangeSource = 'keyboard' | 'row' | 'api';
+
+/**
+ * Told after each write of the active cell, with the node written, the node
+ * it replaced and what wrote it.
+ */
+export type ActiveChangeListener<T> = (
+  to: ActiveNode<T>,
+  from: ActiveNode<T>,
+  source: ActiveChangeSource
+) => void;
+
+/**
  * Builds an {@link ActiveNode}, leaving `band` and `detail` out unless set, so
  * a body cell's node keeps the plain `{ column, row }` shape.
  */
@@ -45,14 +67,19 @@ export function activeNodeAt<T>(
   return node;
 }
 
-/** Whether `a` and `b` name the same position. */
-function sameNode<T>(a: ActiveNode<T>, b: ActiveNode<T>): boolean {
+/** Whether `a` and `b` name the same position, pinned band and detail panel included. */
+export function sameNode<T>(a: ActiveNode<T>, b: ActiveNode<T>): boolean {
   return (
     a.row === b.row &&
     a.column === b.column &&
     a.band === b.band &&
     Boolean(a.detail) === Boolean(b.detail)
   );
+}
+
+/** Expands or collapses a row a feature module owns, when it can and is not already so. */
+function setModuleExpanded(row: PresentedRow | RowAria, expand: boolean): void {
+  if (typeof row.expanded === 'boolean' && row.expanded !== expand) row.setExpanded?.(expand);
 }
 
 /** Whether `el` is the container of a pinned band (of any grid). */
@@ -413,8 +440,11 @@ export class NavigationController<T extends object> implements ReactiveControlle
     void this.#focusActive(reveal);
   }
 
-  /** {@link focusActiveCell}, settling once the focus moved or was given up. */
-  async #focusActive(reveal = false): Promise<void> {
+  /**
+   * {@link focusActiveCell}, settling once the focus moved or was given up.
+   * `fromRow` marks the focus call as {@link focusRow}'s (see {@link focusingRow}).
+   */
+  async #focusActive(reveal = false, fromRow = false): Promise<void> {
     const node = this._active;
     if (node === SENTINEL_NODE) return;
     await this.host.updateComplete;
@@ -436,7 +466,62 @@ export class NavigationController<T extends object> implements ReactiveControlle
     // The user moved on while this was waiting: leave focus to the newer move.
     if (!cell || this._active !== node) return;
     if (reveal) this.scrollToCell(node);
-    cell.focus({ preventScroll: true });
+    this.#focusingRow = fromRow;
+    try {
+      cell.focus({ preventScroll: true });
+    } finally {
+      this.#focusingRow = false;
+    }
+  }
+
+  /** See {@link focusingRow}. */
+  #focusingRow = false;
+
+  /**
+   * Whether the focus call running now is {@link focusRow} handing focus to
+   * the row it made active (a click on the row's checkbox, its expansion
+   * toggle or a group row). The focus events that call fires are dispatched
+   * inside it, so a listener can tell this focus, which follows a click on a
+   * control, from focus the user moved into the grid.
+   */
+  public get focusingRow(): boolean {
+    return this.#focusingRow;
+  }
+
+  /**
+   * Makes row `index` (of `band`, for a pinned row) the active row and
+   * focuses it: the cell in the active column (the first visible one when
+   * nothing was active), or the row's single focus target for a row a
+   * feature module renders full width. For a click on a control of the row
+   * that is not a cell, such as its selection checkbox or expansion toggle.
+   */
+  public focusRow(index: number, band?: RowBand): void {
+    const column = this._active === SENTINEL_NODE ? this.firstColumn : this._active.column;
+    this.#writeAs('row', () => {
+      this.active = activeNodeAt(this.#nearestVisibleColumn(column), index, band);
+    });
+    this.#refocusAfterToggle(true);
+  }
+
+  /**
+   * Focuses the active cell once a row toggle has run its pipeline and the
+   * body has rendered the result. A module that rebuilds its rows (grouping
+   * makes new header records) leaves record-keyed rows with a new element
+   * for the row, so focusing any sooner would land on the element about to
+   * go. Yields when the cursor moved meanwhile, or focus went somewhere
+   * outside this body. `fromRow` is set for {@link focusRow}.
+   */
+  #refocusAfterToggle(fromRow = false): void {
+    const node = this._active;
+    void (async () => {
+      // @ts-expect-error - protected member access
+      await (this.host.pipelineSettled() as Promise<void>);
+      await this.virtualizer.rendered();
+      if (this._active !== node) return;
+      const focused = deepActiveElement();
+      if (focused && focused !== document.body && !this.#locate(focused)) return;
+      await this.#focusActive(false, fromRow);
+    })();
   }
 
   public get active() {
@@ -444,9 +529,42 @@ export class NavigationController<T extends object> implements ReactiveControlle
   }
 
   public set active(node: ActiveNode<T>) {
+    const from = this._active;
     this._active = node;
     this.#activeRecord = this.recordAt(node) ?? null;
     this.host.requestUpdate();
+    for (const listener of this.#activeListeners) listener(node, from, this.#source);
+  }
+
+  /** Subscribers to active-cell writes; see {@link onActiveChange}. */
+  #activeListeners = new Set<ActiveChangeListener<T>>();
+
+  /** What the write in progress through {@link active} comes from. */
+  #source: ActiveChangeSource = 'api';
+
+  /**
+   * Calls `listener` after every write of the active cell through
+   * {@link active}, with what made it (see {@link ActiveChangeSource}), so a
+   * feature that follows the cursor (a range selection) can tell a key from
+   * a click on a row's checkbox. What this controller keeps up to date on
+   * its own before a render (the cursor clamped to a row that still exists
+   * after a data change, see {@link hostUpdate}) is no write and is not told.
+   * Returns a function that unsubscribes.
+   */
+  public onActiveChange(listener: ActiveChangeListener<T>): () => void {
+    this.#activeListeners.add(listener);
+    return () => this.#activeListeners.delete(listener);
+  }
+
+  /** Runs `write` with the active-cell writes it makes reported as `source`. */
+  #writeAs(source: ActiveChangeSource, write: () => void): void {
+    const outer = this.#source;
+    this.#source = source;
+    try {
+      write();
+    } finally {
+      this.#source = outer;
+    }
   }
 
   constructor(protected host: GridHost<T>) {
@@ -1044,6 +1162,84 @@ export class NavigationController<T extends object> implements ReactiveControlle
     this.scrollToCell(this.active);
   }
 
+  /**
+   * Expand and collapse keys, so a row's chevron needs no tab stop of its
+   * own. Alt+ArrowDown expands the active row and Alt+ArrowUp collapses it,
+   * on every row that can expand: a detail row (from its panel too), a tree
+   * parent, a group row; on any other row they do nothing. The plain arrows
+   * keep moving between cells, which a treegrid's ArrowRight / ArrowLeft
+   * expand keys would take away. A row a feature module renders full width
+   * (a group header) has no cells to move between, so it also takes the
+   * treegrid keys: Enter and Space toggle it, ArrowRight expands it when
+   * collapsed and ArrowLeft collapses it when expanded (mirrored in a
+   * right-to-left grid); otherwise the arrows move as usual. Returns `true`
+   * when the event was consumed.
+   */
+  protected handleExpandKey(event: KeyboardEvent): boolean {
+    const node = this._active;
+    if (node === SENTINEL_NODE || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+    const { key } = event;
+    if (event.altKey) {
+      if (key !== 'ArrowDown' && key !== 'ArrowUp') return false;
+      this.#setExpanded(node, key === 'ArrowDown');
+    } else {
+      const data = node.detail ? undefined : this.recordAt(node);
+      const presented = data ? this.state.presentRow(data, this.#rowContext(node)) : null;
+      if (typeof presented?.expanded !== 'boolean' || !presented.setExpanded) return false;
+      let expand: boolean;
+      if (key === 'Enter' || key === ' ') {
+        expand = !presented.expanded;
+      } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+        expand = this.towardsInlineEnd(key);
+        if (expand === presented.expanded) return false;
+      } else {
+        return false;
+      }
+      presented.setExpanded(expand);
+    }
+    event.preventDefault();
+    this.#refocusAfterToggle();
+    return true;
+  }
+
+  /** What a feature module is told about the row at `node`. */
+  #rowContext(node: ActiveNode<T>) {
+    return { columns: this.host.columns, rowIndex: node.row };
+  }
+
+  /**
+   * Expands or collapses the row at `node` by whatever makes it expandable,
+   * in the order the row takes its `aria-expanded` from: a module's
+   * full-width row, a tree parent, a module's row semantics, the detail
+   * panel. A detail panel collapses its own row. A row already in that
+   * state, or one that cannot expand, is left alone.
+   */
+  #setExpanded(node: ActiveNode<T>, expand: boolean): void {
+    const data = this.recordAt(node);
+    if (!data) return;
+    const { expansion, tree } = this.state;
+    if (node.detail) {
+      if (!expand) void expansion.collapseRow(data);
+      return;
+    }
+    const ctx = this.#rowContext(node);
+    const presented = this.state.presentRow(data, ctx);
+    if (presented) {
+      setModuleExpanded(presented, expand);
+      return;
+    }
+    if (tree.enabled && tree.hasChildren(data)) {
+      void (expand ? tree.expandRow(data) : tree.collapseRow(data));
+      return;
+    }
+    const described = this.state.describeRow(data, ctx);
+    if (typeof described?.expanded === 'boolean') {
+      setModuleExpanded(described, expand);
+      return;
+    }
+    void (expand ? expansion.expandRow(data) : expansion.collapseRow(data));
+  }
+
   protected toggleSelection() {
     // Space on the focused grid toggles selection of the active row.
     // No-op when selection is disabled, there's no active row, or the row is
@@ -1249,8 +1445,17 @@ export class NavigationController<T extends object> implements ReactiveControlle
     });
   }
 
+  /**
+   * Acts on a key pressed on the grid body or a cell. The active-cell moves
+   * it makes are reported as `'keyboard'` (see {@link onActiveChange}).
+   */
   public navigate(event: KeyboardEvent) {
+    this.#writeAs('keyboard', () => this.#navigate(event));
+  }
+
+  #navigate(event: KeyboardEvent) {
     if (this.handleReorderKey(event)) return;
+    if (this.handleExpandKey(event)) return;
     // Undo / redo: Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y. Only fires when the
     // grid body (not an open editor) has focus, so a text editor's native undo
     // is never hijacked.

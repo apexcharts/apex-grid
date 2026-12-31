@@ -466,6 +466,61 @@ describe('row models: counts and query keys', () => {
     ).to.be.false;
   });
 
+  /**
+   * 340 rows in blocks of 100: scrolling to the end asks for rows 300-399 and
+   * prefetches 400-499 while the count is still an estimate.
+   */
+  async function scrollToEnd(server: PendingServer) {
+    const grid = await mountInfinite(server);
+    const events: RowsLoadedDetail[] = [];
+    (grid as EventTarget).addEventListener(ROWS_LOADED_EVENT, (event) =>
+      events.push((event as CustomEvent<RowsLoadedDetail>).detail)
+    );
+    const range = (first: number, last: number) =>
+      (grid.renderRoot.querySelector('apex-virtualizer') as HTMLElement).dispatchEvent(
+        Object.assign(new Event('rangeChanged'), { first, last })
+      );
+    server.answer(0, 100);
+    server.answer(100, 100);
+    await settle(grid);
+    range(250, 299);
+    server.answer(200, 100);
+    await settle(grid);
+    range(300, 399);
+    await settle(grid);
+    expect(server.calls.map((c) => c.params.startRow)).to.eql([0, 100, 200, 300, 400]);
+    return { grid, events, range };
+  }
+
+  for (const order of ['after', 'before']) {
+    it(`keeps the 340-row count when the empty block past the end answers ${order} the short one`, async () => {
+      const server = new PendingServer();
+      const { grid, events, range } = await scrollToEnd(server);
+      if (order === 'after') {
+        server.answer(300, 40);
+        await settle(grid);
+        server.answer(400, 0);
+      } else {
+        server.answer(400, 0);
+        await settle(grid);
+        server.answer(300, 40);
+      }
+      await settle(grid);
+      const last = events[events.length - 1];
+      expect(last.rowCount, 'rowCount in last apex-rows-loaded').to.equal(340);
+      expect(last.exact).to.be.true;
+      expect(grid.data).to.have.length(340);
+      expect(
+        grid.data.some((row) => grid.isRowLoading(row)),
+        'no placeholders left'
+      ).to.be.false;
+      // At the end now, nothing past the exact count is asked for.
+      range(300, 339);
+      await settle(grid);
+      expect(server.calls).to.have.length(5);
+    });
+  }
+
   /** Two conditions on one column, then the AND/OR chip flipped to OR. */
   async function toggleCriteria(grid: ApexGridEnterprise<Row>) {
     const conditions = (criteria: 'and' | 'or') => [

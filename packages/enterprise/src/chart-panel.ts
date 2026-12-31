@@ -3,7 +3,9 @@ import {
   designSystemName,
   isComposing,
   registerComponent,
+  setInTopLayer,
   trackCompositions,
+  viewportSize,
 } from 'apex-grid/internal';
 import type { default as ApexCharts, ApexOptions } from 'apexcharts';
 import { html, LitElement, nothing, svg } from 'lit';
@@ -20,7 +22,10 @@ import {
   type ChartType,
   chartDesignSystemLoaded,
   chartModelToApexOptions,
+  DEFAULT_MAX_CHART_CATEGORIES,
+  DENSE_CHART_CATEGORIES,
   formatToApexOptions,
+  limitChartModel,
   linearForecast,
   linearForecastBand,
   linearTrend,
@@ -38,6 +43,7 @@ import {
   returnFocus,
 } from './features/focus-return.js';
 import { indexToColumnLetter } from './features/formula/refs.js';
+import { cssZoom, OVERLAY_LAYER_STYLE } from './features/overlay-host.js';
 import { PanelGeometry } from './features/panel-geometry.js';
 import { RANGE_CHANGED_EVENT } from './features/range-selection.js';
 import { type ApexGridEnterpriseHost, VIEW_CHANGED_EVENT } from './grid-enterprise.js';
@@ -235,12 +241,115 @@ function optionShape(options: object): string {
 /** The toolbar popovers, each a `[part=<name>]` wrapper holding `<name>-button` and `<name>-menu`. */
 const POPOVERS = ['export', 'format', 'data'] as const;
 
+type PopoverName = (typeof POPOVERS)[number];
+
+/**
+ * What closes an open toolbar popover when it lands outside it: a press that goes down and comes
+ * up outside it (a touch pan, which ends in `pointercancel`, keeps it open, as the platform's
+ * light dismiss does), a context menu opening, and focus moving into another floating panel.
+ */
+const DISMISS_EVENTS = [
+  'pointerdown',
+  'pointerup',
+  'pointercancel',
+  'contextmenu',
+  'focusin',
+] as const;
+
+/** The dialog box of a floating chart or Ask AI panel (the box PanelGeometry moves). */
+const isFloatingPanel = (node: EventTarget): boolean =>
+  node instanceof Element && node.matches('[part="panel"][role="dialog"]');
+
+/** Space kept between an open popover and the viewport edges. */
+const POPOVER_MARGIN = 8;
+/** Space between an open popover and its toggle. */
+const POPOVER_GAP = 4;
+/** The widest an open popover grows before its content wraps (the stylesheet's cap too). */
+const POPOVER_MAX_WIDTH = 320;
+
+/**
+ * The host of the outermost closed shadow root `el` sits in, or null. A document listener sees
+ * an event inside it on a path that stops at that host.
+ */
+function closedShadowHost(el: Element): Element | null {
+  let hidden: Element | null = null;
+  for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+    if (root.mode === 'closed') hidden = root.host;
+  }
+  return hidden;
+}
+
+/**
+ * Write one inline length, in px, only when it moves, so a placement repeated every frame is free.
+ * Compared as a number: an engine reads a fractional length back rounded (`273.333px`).
+ */
+function setPx(style: CSSStyleDeclaration, name: string, value: number): void {
+  const current = Number.parseFloat(style.getPropertyValue(name));
+  if (!(Math.abs(current - value) < 0.01)) style.setProperty(name, `${value}px`);
+}
+
+/**
+ * Place the fixed `menu` from its `toggle`: below it, or above when only that side has room for
+ * all of it, with its height capped to the room on that side (it scrolls past that). Its `align`
+ * edge (inline start or end) lines up with the toggle's, flips to the other edge when only that
+ * keeps it on screen, and it is then held inside the viewport.
+ *
+ * The toggle's rect and the viewport are in viewport pixels, while the offsets, caps and sizes of
+ * the menu's own box are in its CSS pixels, which a page's or an ancestor's CSS zoom scales. The
+ * placement works in viewport pixels, with the gaps and caps scaled as the rest of the panel is,
+ * and divides by the menu's zoom once, where it writes them.
+ */
+function placePopover(menu: HTMLElement, toggle: HTMLElement, align: 'start' | 'end'): void {
+  // The viewport without scrollbars, which a quirks-mode page reports on <body>.
+  const { width: vw, height: vh } = viewportSize(menu.ownerDocument);
+  const zoom = cssZoom(menu);
+  const style = menu.style;
+  // Viewport pixels in, the menu's own CSS pixels out.
+  const write = (name: string, value: number) => setPx(style, name, value / zoom);
+  const gap = POPOVER_GAP * zoom;
+  const margin = POPOVER_MARGIN * zoom;
+  const anchor = toggle.getBoundingClientRect();
+  const cap = Math.min(POPOVER_MAX_WIDTH * zoom, vw - 2 * margin);
+  write('max-inline-size', Math.max(0, cap));
+  // The height the content asks for, whatever cap an earlier placement left on it.
+  const natural = (menu.scrollHeight + menu.offsetHeight - menu.clientHeight) * zoom;
+  const below = vh - anchor.bottom - gap - margin;
+  const above = anchor.top - gap - margin;
+  const up = natural > below && above > below;
+  const room = Math.max(0, up ? above : below);
+  write('max-block-size', room);
+  write('top', up ? anchor.top - gap - Math.min(natural, room) : anchor.bottom + gap);
+  const width = menu.offsetWidth * zoom;
+  const rtl = getComputedStyle(toggle).direction === 'rtl';
+  const startEdge = rtl ? anchor.right - width : anchor.left;
+  const endEdge = rtl ? anchor.left : anchor.right - width;
+  const fits = (left: number) => left >= margin && left + width <= vw - margin;
+  const [preferred, other] = align === 'start' ? [startEdge, endEdge] : [endEdge, startEdge];
+  const left = fits(preferred) || !fits(other) ? preferred : other;
+  write('left', Math.max(margin, Math.min(left, vw - margin - width)));
+}
+
 /** Forecast periods beyond this are capped: the axis would be unreadable long before it. */
 const MAX_FORECAST = 1000;
 
 /** A forecast as whole periods from 0 to {@link MAX_FORECAST} (NaN reads as 0). */
 const forecastPeriods = (value: unknown): number =>
   Math.min(MAX_FORECAST, Math.max(0, Math.floor(Number(value))) || 0);
+
+/**
+ * What a Format number field holds after an edit: its number, `null` when it was emptied (which
+ * clears the setting), or `undefined` when the browser could not read the entry. Firefox keeps any
+ * text a number field is given (`60,000`, `$5`) and reports it as an empty value with
+ * `validity.badInput`, which must not pass for a cleared field: the setting keeps its last value
+ * and the field is marked invalid until it holds a number again.
+ */
+function readNumberField(input: HTMLInputElement): number | null | undefined {
+  const bad = input.validity.badInput;
+  if (bad) input.setAttribute('aria-invalid', 'true');
+  else input.removeAttribute('aria-invalid');
+  if (bad) return undefined;
+  return input.value === '' ? null : Number(input.value);
+}
 
 /**
  * Built-in chart panel for `<apex-grid-enterprise>`. Mount it beside (or below) a grid and set its
@@ -273,6 +382,7 @@ const forecastPeriods = (value: unknown): number =>
  * @csspart toolbar - The type gallery / theme switcher row.
  * @csspart type-button - A chart-type button in the gallery.
  * @csspart canvas - The light-DOM element ApexCharts renders into.
+ * @csspart notice - Says how many categories are drawn when the model is cut to `maxCategories`.
  * @csspart placeholder - Shown when there is nothing to chart.
  */
 export class ApexGridChart extends LitElement {
@@ -376,8 +486,34 @@ export class ApexGridChart extends LitElement {
   @property({ attribute: false })
   public apexOptions: RenderChartOptions['apexOptions'] = {};
 
+  /**
+   * The {@link maxCategories} of every panel that sets none, the dialogs the grid opens (Create
+   * chart, Alt+F1, the context menu) among them. 500 by default. A change applies from each
+   * panel's next draw.
+   */
+  public static defaultMaxCategories: number = DEFAULT_MAX_CHART_CATEGORIES;
+
+  /**
+   * The most categories the chart draws. A longer model (a large range or view, live or frozen)
+   * is cut to its first `maxCategories` before ApexCharts draws it, so the panel opens without
+   * stalling the page, and a notice in the panel says how many categories it shows. `null` (the
+   * default), or anything below 1, uses {@link ApexGridChart.defaultMaxCategories}; `Infinity`
+   * draws every category. Past 100 categories the category axis labels an evenly spaced sample
+   * and data labels are off.
+   */
+  @property({ type: Number, attribute: 'max-categories' })
+  public maxCategories: number | null = null;
+
   @state()
   private hasModel = false;
+
+  /** The drawn and the full category count while the model is cut to the budget, else null. */
+  @state()
+  private truncation: { shown: number; total: number } | null = null;
+
+  /** Whether the drawn model is past {@link DENSE_CHART_CATEGORIES} (no data labels then). */
+  @state()
+  private dense = false;
 
   /** Whether the Export dropdown in the toolbar is open. */
   @state()
@@ -458,6 +594,9 @@ export class ApexGridChart extends LitElement {
     this.#resizeObserver = null;
     if (this.#rafHandle) cancelAnimationFrame(this.#rafHandle);
     this.#rafHandle = 0;
+    cancelAnimationFrame(this.#popoverFrame);
+    this.#popoverFrame = 0;
+    this.#listenForDismiss(false);
     super.disconnectedCallback();
   }
 
@@ -466,7 +605,14 @@ export class ApexGridChart extends LitElement {
     trackCompositions();
     // A moved panel was torn down on disconnect: rebind, which also redraws. The first connect
     // binds from willUpdate.
-    if (this.hasUpdated) this.#attach();
+    if (this.hasUpdated) {
+      this.#attach();
+      // Removal took an open popover out of the top layer: bring it back once whoever moved the
+      // panel is done with it. The grid shows a floating panel in the top layer right after it
+      // appends it (a grid moved into a modal dialog); the top layer paints in the order elements
+      // join it, so a popover shown first would sit under its own panel.
+      queueMicrotask(this.#syncPopovers);
+    }
   }
 
   protected override willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -478,6 +624,10 @@ export class ApexGridChart extends LitElement {
     // Theme the chrome now, not only on a draw, so an empty panel (a selection chart before the
     // first selection) already matches its grid.
     if (changed.has('grid') || changed.has('theme')) this.#syncChrome();
+    // A closed dialog takes its popovers with it, however it was closed.
+    if (changed.has('open') && !this.open && this.mode === 'dialog') {
+      for (const name of POPOVERS) this[`${name}Open`] = false;
+    }
   }
 
   protected override updated(changed: Map<PropertyKey, unknown>): void {
@@ -505,10 +655,12 @@ export class ApexGridChart extends LitElement {
       changed.has('crossFilter') ||
       changed.has('definition') ||
       changed.has('staticModel') ||
-      changed.has('format')
+      changed.has('format') ||
+      changed.has('maxCategories')
     ) {
       this.#scheduleRefresh();
     }
+    this.#syncPopovers();
   }
 
   // --- public API ----------------------------------------------------------
@@ -692,6 +844,154 @@ export class ApexGridChart extends LitElement {
     if (this.dataOpen) this.#refreshFields();
   };
 
+  /** The pending frame that keeps the open popovers on their toggles. */
+  #popoverFrame = 0;
+
+  /**
+   * Show each open toolbar popover in the top layer and place it from its toggle, so neither the
+   * panel's clip, a clipping ancestor of an inline panel, nor the viewport edge can cut it; take
+   * the closed ones out. Each is held in an empty layer that is the manual popover (see
+   * OVERLAY_LAYER_STYLE), so a page's rules for its own popovers never reach the popover itself.
+   * Browsers without the Popover API keep the same fixed placement. The popovers stay inside the
+   * panel in the DOM, so focus order, Escape and the theme tokens are unchanged. While one is
+   * open this runs every frame, as the core column menu does: a panel drag or resize, a window
+   * resize, a page or ancestor scroll and the toolbar rewrapping all move the toggle, and no one
+   * event covers them all. A toggle that is not rendered (a closed dialog) takes its popover down.
+   */
+  #syncPopovers = (): void => {
+    cancelAnimationFrame(this.#popoverFrame);
+    this.#popoverFrame = 0;
+    let tracking = false;
+    for (const name of POPOVERS) {
+      const menu = this.renderRoot.querySelector<HTMLElement>(`[part="${name}-menu"]`);
+      const toggle = this.renderRoot.querySelector<HTMLElement>(`[part="${name}-button"]`);
+      if (!menu || !toggle) continue;
+      const open = this[`${name}Open`] && this.isConnected && toggle.getClientRects().length > 0;
+      setInTopLayer(menu.parentElement!, open);
+      if (!open) continue;
+      // Data opens from its start edge, Export and Format (at the toolbar's end) from their end.
+      placePopover(menu, toggle, name === 'data' ? 'start' : 'end');
+      tracking = true;
+    }
+    this.#listenForDismiss(tracking);
+    if (tracking) this.#popoverFrame = requestAnimationFrame(this.#syncPopovers);
+  };
+
+  /** The document {@link #onDismissEvent} listens on while a popover is open, else null. */
+  #dismissDoc: Document | null = null;
+
+  /** The press that went down outside these open popovers, which its release outside closes. */
+  #pressOutside: { pointerId: number; names: PopoverName[] } | null = null;
+
+  /** Listen for presses outside the open popovers while one is open, and only then. */
+  #listenForDismiss(on: boolean): void {
+    const doc = on ? this.ownerDocument : null;
+    if (doc === this.#dismissDoc) return;
+    for (const type of DISMISS_EVENTS) {
+      this.#dismissDoc?.removeEventListener(type, this.#onDismissEvent, true);
+      doc?.addEventListener(type, this.#onDismissEvent, true);
+    }
+    this.#dismissDoc = doc;
+    this.#pressOutside = null;
+  }
+
+  /**
+   * Close each open popover a press or a context menu lands outside of, as a light-dismiss
+   * popover would. Their manual popover layers hold them in the top layer, so one left open
+   * would paint over what the user goes on to open below it, the grid's context menu for one,
+   * and take the clicks meant for it. In the capture phase, so the popover is gone before that
+   * menu opens.
+   *
+   * A press closes them once it comes up outside them too, never on the way down: a finger that
+   * pans the page ends in `pointercancel` and leaves them open. A context menu closes them at
+   * once, before the grid's menu opens over them. So does focus moving into another floating
+   * panel (one the grid opens from the keyboard, or F6 to it), which the popovers would otherwise
+   * paint over from the top layer; focus going back to the grid leaves them open.
+   */
+  #onDismissEvent = (event: Event): void => {
+    const { pointerId } = event as PointerEvent;
+    switch (event.type) {
+      case 'focusin': {
+        // Focus inside this chart is its own. One in a closed shadow root (this chart's or
+        // another's) puts no panel on a document listener's path, so it closes nothing.
+        const path = event.composedPath();
+        if (path.includes(this) || !path.some(isFloatingPanel)) return;
+        for (const name of POPOVERS) this[`${name}Open`] = false;
+        return;
+      }
+      case 'pointerdown': {
+        const names = this.#landsOutside(event);
+        this.#pressOutside = names.length ? { pointerId, names } : null;
+        return;
+      }
+      case 'pointercancel':
+        if (this.#pressOutside?.pointerId === pointerId) this.#pressOutside = null;
+        return;
+      case 'pointerup': {
+        const press = this.#pressOutside;
+        if (press?.pointerId !== pointerId) return;
+        this.#pressOutside = null;
+        const outside = this.#landsOutside(event);
+        for (const name of press.names) if (outside.includes(name)) this[`${name}Open`] = false;
+        return;
+      }
+      default:
+        for (const name of this.#landsOutside(event)) this[`${name}Open`] = false;
+    }
+  };
+
+  /**
+   * The open popovers `event` lands outside of. A popover's toggle counts as inside, so a press
+   * there is left to its click, and so does where this panel's own move or resize starts (its
+   * header, not a control in it other than the move handle, and its resize grip): a drag there
+   * moves the toggle, which the popover follows.
+   */
+  #landsOutside(event: Event): PopoverName[] {
+    const open = POPOVERS.filter((name) => this[`${name}Open`]);
+    if (!open.length) return open;
+    const path = event.composedPath();
+    const { clientX: x, clientY: y } = event as MouseEvent;
+    // A panel in a closed shadow root is not on a document listener's path, which stops at that
+    // root's host: an event that reaches the host is placed by where it lands (the popovers paint
+    // above the page in the top layer).
+    const hidden = closedShadowHost(this);
+    const reached = !hidden || path.includes(hidden);
+    const lands = (el: Element | null): boolean => {
+      if (!el || !reached) return false;
+      if (!hidden) return path.includes(el);
+      const r = el.getBoundingClientRect();
+      return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    };
+    const part = (name: string) => this.renderRoot.querySelector(`[part="${name}"]`);
+    const header = part('header');
+    const headerControls = header
+      ? [...header.querySelectorAll('button:not([part="move-handle"]), input')]
+      : [];
+    const onDragSurface =
+      lands(part('resize-handle')) ||
+      lands(part('move-handle')) ||
+      (lands(header) && !headerControls.some(lands));
+    if (onDragSurface) return [];
+    return open.filter((name) => !lands(part(`${name}-menu`)) && !lands(part(`${name}-button`)));
+  }
+
+  /**
+   * Scroll a capped popover so the row of the control that took focus shows whole. Browsers
+   * reveal a focused control themselves, but Firefox counts one at the very edge of the scrolled
+   * box (a checkbox there shows 0px) as visible and leaves it cut off.
+   */
+  #revealInPopover = (event: FocusEvent): void => {
+    const menu = event.currentTarget as HTMLElement;
+    const target = event.target as HTMLElement;
+    if (target === menu) return;
+    const row = target.closest<HTMLElement>('label, [part="format-row"]') ?? target;
+    const rect = row.getBoundingClientRect();
+    const top = menu.getBoundingClientRect().top + menu.clientTop;
+    const bottom = top + menu.clientHeight;
+    if (rect.bottom > bottom) menu.scrollTop += rect.bottom - bottom + POPOVER_GAP;
+    else if (rect.top < top) menu.scrollTop -= top - rect.top + POPOVER_GAP;
+  };
+
   /** Merge a patch into {@link format} (reassigns so Lit sees the change and redraws). */
   #patchFormat(patch: Partial<ChartFormat>): void {
     this.format = { ...this.format, ...patch };
@@ -810,17 +1110,43 @@ export class ApexGridChart extends LitElement {
     });
   }
 
+  // The Format number fields commit on change and again on blur: a field emptied after an entry
+  // the browser could not read fires no change (its value was '' all along), yet an empty field
+  // clears its setting. A commit that would not change the setting is skipped, so the blur after
+  // a change costs nothing.
+
+  /** Commit the reference line field (see `readNumberField`). */
+  #commitReferenceLine = (event: Event): void => {
+    const value = readNumberField(event.target as HTMLInputElement);
+    if (value === undefined || (value ?? undefined) === this.format.referenceLine) return;
+    this.#patchFormat({ referenceLine: value ?? undefined });
+  };
+
   /**
-   * Update one edge of the reference band. The partial edge is kept (so a user can fill `from` then
-   * `to`); `formatToApexOptions` only draws the band once both edges are finite. Clears the band
-   * entirely once both edges are blank so an emptied band draws nothing.
+   * Commit one edge of the reference band from its field. The partial edge is kept (so a user can
+   * fill `from` then `to`); `formatToApexOptions` only draws the band once both edges are finite.
+   * Clears the band entirely once both edges are blank so an emptied band draws nothing.
    */
-  #patchBand(edge: 'from' | 'to', raw: string): void {
-    const current = this.format.referenceBand ?? { from: Number.NaN, to: Number.NaN };
-    const next = { ...current, [edge]: raw === '' ? Number.NaN : Number(raw) };
+  #commitBand(edge: 'from' | 'to', event: Event): void {
+    const value = readNumberField(event.target as HTMLInputElement);
+    const band = this.format.referenceBand;
+    if (value === undefined || Object.is(value ?? Number.NaN, band?.[edge] ?? Number.NaN)) return;
+    const next = { ...(band ?? { from: Number.NaN, to: Number.NaN }), [edge]: value ?? Number.NaN };
     const bothBlank = !Number.isFinite(next.from) && !Number.isFinite(next.to);
     this.#patchFormat({ referenceBand: bothBlank ? undefined : next });
   }
+
+  /** Commit the forecast field as the whole periods it stores and shows. */
+  #commitForecast = (event: Event): void => {
+    const input = event.target as HTMLInputElement;
+    const value = readNumberField(input);
+    if (value === undefined) return;
+    const periods = forecastPeriods(value);
+    input.value = periods ? String(periods) : '';
+    const next = value === null ? undefined : periods;
+    // No forecast reads the same as 0 periods.
+    if ((next || 0) !== (this.format.forecast || 0)) this.#patchFormat({ forecast: next });
+  };
 
   /** Update one axis title, dropping the whole `axisTitles` object when both sides are blank. */
   #patchAxisTitle(axis: 'x' | 'y', value: string): void {
@@ -887,7 +1213,18 @@ export class ApexGridChart extends LitElement {
       this.#fieldsDirty = false;
       this.#refreshFields();
     }
-    const model = this.#resolveModel();
+    // The budget applies before anything else reads the model: the overlays fit and project what
+    // is drawn, and ApexCharts never sees the cut categories.
+    const { model, total } = limitChartModel(this.#resolveModel(), this.#categoryBudget());
+    const shown = model.categories.length;
+    const truncated = total > shown && model.series.length > 0;
+    const layoutChanged = truncated !== !!this.truncation;
+    if (truncated && (this.truncation?.shown !== shown || this.truncation?.total !== total)) {
+      this.truncation = { shown, total };
+    } else if (!truncated && this.truncation) {
+      this.truncation = null;
+    }
+    this.dense = shown > DENSE_CHART_CATEGORIES;
     const next = model.series.length > 0;
     // Remember series names so the Format popover can offer a color swatch per series.
     const names = model.series.map((series) => series.name);
@@ -897,8 +1234,9 @@ export class ApexGridChart extends LitElement {
     ) {
       this.seriesNames = names;
     }
-    if (next !== this.hasModel) {
+    if (next !== this.hasModel || layoutChanged) {
       this.hasModel = next;
+      // The canvas is measured for the chart height below: let the placeholder or notice settle.
       await this.updateComplete;
     }
     const canvas = this.renderRoot.querySelector<HTMLElement>('[part="canvas"]');
@@ -1253,16 +1591,28 @@ export class ApexGridChart extends LitElement {
     }
     // Data labels default OFF and the popover toggle is authoritative: ApexCharts turns labels ON
     // for bars by default, which otherwise leaves the (unchecked) checkbox out of sync with a chart
-    // that is already showing labels. Force the flag to match the toggle either way.
+    // that is already showing labels. Force the flag to match the toggle either way. A dense
+    // chart has no room for a label per point, so it draws none (the toggle is disabled then).
     merged.dataLabels = {
       ...(merged.dataLabels as object | undefined),
-      enabled: this.format.dataLabels ?? false,
+      enabled: (this.format.dataLabels ?? false) && !this.dense,
     };
     return {
       type,
       height: this.#resolveHeight(),
+      // The model is already cut to this panel's budget; a forecast may then add periods past it.
+      maxCategories: Number.POSITIVE_INFINITY,
       apexOptions: merged,
     };
+  }
+
+  /**
+   * This panel's category budget: its own {@link maxCategories} when that is a usable budget (at
+   * least 1, or `Infinity`), else the page-wide default.
+   */
+  #categoryBudget(): number {
+    const own = this.maxCategories;
+    return typeof own === 'number' && own >= 1 ? own : ApexGridChart.defaultMaxCategories;
   }
 
   /**
@@ -1464,7 +1814,11 @@ export class ApexGridChart extends LitElement {
   // --- render --------------------------------------------------------------
 
   #renderStyle() {
-    // Light-DOM component: scope every rule under the tag so it does not leak.
+    // Light-DOM component: scope every rule under the tag so it does not leak. Neither the toolbar
+    // popovers nor the panel are popovers themselves: each joins the top layer held in an empty
+    // layer element (see OVERLAY_LAYER_STYLE), so a page's rules for its own popovers
+    // ([popover], :popover-open, [popover]::backdrop) reach only those layers, and these rules
+    // and an app's own rules for the parts apply as on any element.
     return html`<style>
       apex-grid-chart {
         display: block;
@@ -1499,10 +1853,13 @@ export class ApexGridChart extends LitElement {
         box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
         /* Clip, don't scroll: ApexCharts can render a hair larger than its box
            (esp. pie/donut), which under overflow:auto produced spurious H+V
-           scrollbars. The resize-handle grip replaces the native resize corner:
-           it takes a pointer drag the same way and the arrow keys too, and two
-           handles in one corner would fight. */
+           scrollbars. clip rather than hidden: a hidden box still scrolls to
+           reveal a focused control, which pushed the header out of view. The
+           resize-handle grip replaces the native resize corner: it takes a
+           pointer drag the same way and the arrow keys too, and two handles in
+           one corner would fight. */
         overflow: hidden;
+        overflow: clip;
       }
       apex-grid-chart [part='move-handle'],
       apex-grid-chart [part='resize-handle'] {
@@ -1670,14 +2027,30 @@ export class ApexGridChart extends LitElement {
       apex-grid-chart [part='export-button']:hover {
         background: var(--_ag-surface-elevated, #f7f9fc);
       }
+      /* The toolbar popovers sit in the top layer while open, each held in its
+         layer (see #syncPopovers), and are placed from their toggle every
+         frame. Fixed either way, so the panel's clip cannot cut them.
+         max-content keeps the width independent of where the box sat before it
+         was placed; the inline cap and the block cap the placement writes make
+         long content wrap and scroll instead. */
+      apex-grid-chart [part='export-menu'],
+      apex-grid-chart [part='format-menu'],
+      apex-grid-chart [part='data-menu'] {
+        position: fixed;
+        box-sizing: border-box;
+        inline-size: max-content;
+        max-inline-size: min(320px, calc(100vw - 16px));
+        overflow-y: auto;
+        overscroll-behavior: contain;
+      }
+      apex-grid-chart [data-apex-overlay]::backdrop {
+        display: none !important;
+      }
       apex-grid-chart [part='export-menu'] {
-        position: absolute;
-        inset-inline-end: 0;
-        inset-block-start: calc(100% + 4px);
         z-index: 5;
         display: flex;
         flex-direction: column;
-        min-inline-size: 150px;
+        min-inline-size: min(150px, calc(100vw - 16px));
         background: var(--_ag-surface, #fff);
         border: 1px solid var(--_ag-pin-line, #d8dade);
         border-radius: 6px;
@@ -1718,14 +2091,11 @@ export class ApexGridChart extends LitElement {
         background: var(--_ag-surface-elevated, #f7f9fc);
       }
       apex-grid-chart [part='format-menu'] {
-        position: absolute;
-        inset-inline-end: 0;
-        inset-block-start: calc(100% + 4px);
         z-index: 6;
         display: flex;
         flex-direction: column;
         gap: 8px;
-        min-inline-size: 200px;
+        min-inline-size: min(200px, calc(100vw - 16px));
         background: var(--_ag-surface, #fff);
         border: 1px solid var(--_ag-pin-line, #d8dade);
         border-radius: 6px;
@@ -1767,8 +2137,10 @@ export class ApexGridChart extends LitElement {
       }
       apex-grid-chart [part='format-row'] {
         display: flex;
+        /* A long label in a capped popover pushes its field onto a line of its own. */
+        flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
+        gap: 4px 8px;
         font-size: 13.12px;
         justify-content: space-between;
       }
@@ -1786,8 +2158,16 @@ export class ApexGridChart extends LitElement {
         background: var(--_ag-surface, #fff);
         color: var(--_ag-text-body, #1f2328);
       }
+      /* A long option list or locale may not fit the popover's capped width:
+         the select gives way rather than overflowing it. */
+      apex-grid-chart [part='format-row'] select {
+        min-inline-size: 0;
+      }
       apex-grid-chart [part='format-number'] {
         inline-size: 90px;
+      }
+      apex-grid-chart [part='format-number'][aria-invalid='true'] {
+        border-color: var(--_ag-risk, #e11d48);
       }
       apex-grid-chart [part='format-text'] {
         inline-size: 120px;
@@ -1816,14 +2196,11 @@ export class ApexGridChart extends LitElement {
         background: var(--_ag-surface-elevated, #f7f9fc);
       }
       apex-grid-chart [part='data-menu'] {
-        position: absolute;
-        inset-inline-start: 0;
-        inset-block-start: calc(100% + 4px);
         z-index: 6;
         display: flex;
         flex-direction: column;
         gap: 8px;
-        min-inline-size: 220px;
+        min-inline-size: min(220px, calc(100vw - 16px));
         background: var(--_ag-surface, #fff);
         border: 1px solid var(--_ag-pin-line, #d8dade);
         border-radius: 6px;
@@ -1990,6 +2367,15 @@ export class ApexGridChart extends LitElement {
         gap: 3px;
         font-size: 12.8px;
       }
+      apex-grid-chart [part='notice'] {
+        padding: 4px 12px;
+        font-size: 11.52px;
+        color: var(--_ag-text-muted, #5b6472);
+      }
+      /* Empty, it takes no room but stays a live region, so the text it gets is announced. */
+      apex-grid-chart [part='notice']:empty {
+        padding: 0;
+      }
       apex-grid-chart [part='canvas'] {
         padding: 4px;
       }
@@ -2005,6 +2391,16 @@ export class ApexGridChart extends LitElement {
         overflow: hidden;
       }
     </style>`;
+  }
+
+  /** "Showing the first 500 of 15,000 categories" while the model is cut to the budget. */
+  #renderTruncation() {
+    const cut = this.truncation;
+    if (!cut) return nothing;
+    return localize(this.grid?.localeText, 'chart.truncated', {
+      shown: cut.shown.toLocaleString(),
+      total: cut.total.toLocaleString(),
+    });
   }
 
   /** Current single aggregation for the popover select (a per-measure map shows as its `sum` base). */
@@ -2139,11 +2535,12 @@ export class ApexGridChart extends LitElement {
       >
         ${this.#t('chart.data')} ▾
       </button>
-      <div
+      <div popover="manual" data-apex-overlay style=${OVERLAY_LAYER_STYLE}><div
         part="data-menu"
         role="group"
         aria-label=${this.#t('chart.data')}
         ?hidden=${!this.dataOpen}
+        @focusin=${this.#revealInPopover}
       >
         <label part="format-row">
           <span>${this.#t('chart.mapCategory')}</span>
@@ -2213,7 +2610,7 @@ export class ApexGridChart extends LitElement {
             : nothing
         }
         ${this.#renderCalculatedFields()}
-      </div>
+      </div></div>
     </div>`;
   }
 
@@ -2393,7 +2790,12 @@ export class ApexGridChart extends LitElement {
             >
               ${this.#t('chart.export')} ▾
             </button>
-            <div part="export-menu" role="menu" ?hidden=${!this.exportOpen}>
+            <div popover="manual" data-apex-overlay style=${OVERLAY_LAYER_STYLE}><div
+              part="export-menu"
+              role="menu"
+              ?hidden=${!this.exportOpen}
+              @focusin=${this.#revealInPopover}
+            >
               <button
                 part="export-item"
                 type="button"
@@ -2418,7 +2820,7 @@ export class ApexGridChart extends LitElement {
               >
                 ${this.#t('chart.copyImage')}
               </button>
-            </div>
+            </div></div>
           </div>
           <div part="format">
             <button
@@ -2429,11 +2831,12 @@ export class ApexGridChart extends LitElement {
             >
               ${this.#t('chart.format')} ▾
             </button>
-            <div
+            <div popover="manual" data-apex-overlay style=${OVERLAY_LAYER_STYLE}><div
               part="format-menu"
               role="group"
               aria-label=${this.#t('chart.format')}
               ?hidden=${!this.formatOpen}
+              @focusin=${this.#revealInPopover}
             >
               ${
                 this.seriesNames.length > 0
@@ -2466,6 +2869,7 @@ export class ApexGridChart extends LitElement {
                 <input
                   type="checkbox"
                   .checked=${this.format.dataLabels ?? false}
+                  ?disabled=${this.dense}
                   @change=${(e: Event) =>
                     this.#patchFormat({ dataLabels: (e.target as HTMLInputElement).checked })}
                 />
@@ -2514,10 +2918,8 @@ export class ApexGridChart extends LitElement {
                   part="format-number"
                   type="number"
                   .value=${this.format.referenceLine == null ? '' : String(this.format.referenceLine)}
-                  @change=${(e: Event) => {
-                    const raw = (e.target as HTMLInputElement).value;
-                    this.#patchFormat({ referenceLine: raw === '' ? undefined : Number(raw) });
-                  }}
+                  @change=${this.#commitReferenceLine}
+                  @blur=${this.#commitReferenceLine}
                 />
               </label>
               <div part="format-row">
@@ -2529,7 +2931,8 @@ export class ApexGridChart extends LitElement {
                     aria-label=${this.#t('chart.bandFrom')}
                     placeholder=${this.#t('chart.bandFrom')}
                     .value=${this.format.referenceBand ? String(this.format.referenceBand.from) : ''}
-                    @change=${(e: Event) => this.#patchBand('from', (e.target as HTMLInputElement).value)}
+                    @change=${(e: Event) => this.#commitBand('from', e)}
+                    @blur=${(e: Event) => this.#commitBand('from', e)}
                   />
                   <input
                     part="format-number"
@@ -2537,7 +2940,8 @@ export class ApexGridChart extends LitElement {
                     aria-label=${this.#t('chart.bandTo')}
                     placeholder=${this.#t('chart.bandTo')}
                     .value=${this.format.referenceBand ? String(this.format.referenceBand.to) : ''}
-                    @change=${(e: Event) => this.#patchBand('to', (e.target as HTMLInputElement).value)}
+                    @change=${(e: Event) => this.#commitBand('to', e)}
+                    @blur=${(e: Event) => this.#commitBand('to', e)}
                   />
                 </span>
               </div>
@@ -2549,13 +2953,8 @@ export class ApexGridChart extends LitElement {
                   min="0"
                   step="1"
                   .value=${this.format.forecast ? String(this.format.forecast) : ''}
-                  @change=${(e: Event) => {
-                    const raw = (e.target as HTMLInputElement).value;
-                    const periods = forecastPeriods(raw);
-                    // Show the whole periods that are stored and drawn, not the raw entry.
-                    (e.target as HTMLInputElement).value = periods ? String(periods) : '';
-                    this.#patchFormat({ forecast: raw === '' ? undefined : periods });
-                  }}
+                  @change=${this.#commitForecast}
+                  @blur=${this.#commitForecast}
                 />
               </label>
               <label part="format-row" ?hidden=${!trendable}>
@@ -2585,9 +2984,10 @@ export class ApexGridChart extends LitElement {
                   @change=${(e: Event) => this.#patchAxisTitle('y', (e.target as HTMLInputElement).value)}
                 />
               </label>
-            </div>
+            </div></div>
           </div>
         </div>
+        <div part="notice" role="status">${this.#renderTruncation()}</div>
         <div part="placeholder" ?hidden=${!empty}>
           <svg part="empty-icon" width="40" height="40" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M1.5 1.5 V14.5 H14.5" />

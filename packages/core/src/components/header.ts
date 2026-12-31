@@ -7,6 +7,8 @@ import { renderIcon, renderSortArrows } from '../internal/icons.js';
 import { partNameMap } from '../internal/part-map.js';
 import { registerComponent } from '../internal/register.js';
 import { GRID_HEADER_TAG } from '../internal/tags.js';
+import { setInTopLayer, supportsPopover } from '../internal/top-layer.js';
+import { isTouchPointer, pressOwned, TouchHold, TouchPanBlocker } from '../internal/touch-hold.js';
 import type { ApexHeaderContext, ColumnConfiguration } from '../internal/types.js';
 import { isRTL } from '../internal/utils.js';
 import { styles } from '../styles/header-cell/header-cell.css.js';
@@ -136,6 +138,20 @@ export default class ApexGridHeader<T extends object> extends LitElement {
 
   #handleAutosize = () => this.resizeController.autosize(this.column, this);
 
+  /**
+   * The click that ends a press on the resize handle stays with the handle,
+   * as its pointerdown does. The handle listens for it only beside a trailing
+   * action button: the browser moves a tap toward the nearest element that
+   * takes clicks, and a handle with only pointer listeners does not count, so
+   * a tap on the wide coarse-pointer handle went to the button. With no
+   * button beside it the listener would instead pull touches that start on
+   * the label onto the handle.
+   */
+  #handleResizeClick = (event: MouseEvent) => event.stopPropagation();
+
+  /** Whether the last render put a trailing action button beside the resize handle. */
+  #besideButton = false;
+
   // --- Reorder (pointer-driven) ------------------------------------------
 
   #dragStartX = 0;
@@ -143,20 +159,30 @@ export default class ApexGridHeader<T extends object> extends LitElement {
   #dragPointerId = -1;
   #isDragging = false;
 
+  /**
+   * A touch press waiting to become a drag. A finger swipe on the header must
+   * still scroll the grid, so a touch drag starts only after a long press.
+   */
+  #touchHold: TouchHold | null = null;
+
+  /** Holds the touch moves of an armed press; only a header that can be dragged carries it. */
+  #panBlocker = new TouchPanBlocker(this, () => this.#touchHold);
+
   #handleReorderPointerDown = (event: PointerEvent) => {
     if (!this.isDraggable) return;
     if (event.button !== 0) return;
     // Skip if the user grabbed an interactive part of the header (the resize
     // handle, sort/action icons, filter button, menu button, or the column
     // menu dropdown) or interactive content from a `headerTemplate` (an input,
-    // a button). Those have their own behaviour, and selecting text in a
+    // a button, a link, editable content: the rule every drag surface
+    // follows). Those have their own behaviour, and selecting text in a
     // header input or clicking a custom button must not start a drag.
-    const target = event.composedPath()[0];
+    const path = event.composedPath();
+    const target = path[0];
     if (
-      target instanceof Element &&
-      target.closest(
-        '[part~="resizable"],[part~="action"],[part~="col-menu"],input,textarea,select,button,a[href],[contenteditable]:not([contenteditable="false"])'
-      )
+      (target instanceof Element &&
+        target.closest('[part~="resizable"],[part~="action"],[part~="col-menu"]')) ||
+      pressOwned(path, this)
     ) {
       return;
     }
@@ -164,6 +190,13 @@ export default class ApexGridHeader<T extends object> extends LitElement {
     this.#dragStartY = event.clientY;
     this.#dragPointerId = event.pointerId;
     this.#listenReorder(true);
+    // A second finger replaces the press, so the first one's hold must not arm.
+    this.#touchHold?.cancel();
+    this.#touchHold = null;
+    if (isTouchPointer(event)) {
+      const pointerId = event.pointerId;
+      this.#touchHold = new TouchHold(event, () => this.#beginReorder(pointerId));
+    }
   };
 
   /**
@@ -187,26 +220,37 @@ export default class ApexGridHeader<T extends object> extends LitElement {
     // A mouse move with the primary button up means the release was lost
     // (window blur, a dialog while held), so disarm instead of dragging.
     if (event.pointerType === 'mouse' && !(event.buttons & 1)) return this.#endReorder();
+    const phase = this.#touchHold?.move(event);
+    // A finger that moves before the long press arms is panning: the browser
+    // scrolls, and the press is no drag. Armed, the drag is already lifted.
+    if (phase === 'pan') return this.#endReorder();
+    if (phase === 'wait') return;
     if (!this.#isDragging) {
       const dx = event.clientX - this.#dragStartX;
       const dy = event.clientY - this.#dragStartY;
       if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
       // Threshold crossed — start the drag in earnest.
-      this.#isDragging = true;
-      this.setPointerCapture(event.pointerId);
-      this.setAttribute('data-dragging', '');
-      const rect = this.getBoundingClientRect();
-      const label = this.column.headerText ?? String(this.column.key);
-      this.reorderController.start(
-        this.column.key,
-        rect,
-        this.#dragStartX,
-        this.#dragStartY,
-        label
-      );
+      this.#beginReorder(event.pointerId);
     }
     this.reorderController.move(event.clientX, event.clientY);
   };
+
+  /**
+   * Starts the drag in earnest: past the mouse threshold, or when a touch
+   * long press arms (the ghost then lifts under the resting finger).
+   */
+  #beginReorder(pointerId: number) {
+    this.#isDragging = true;
+    try {
+      this.setPointerCapture(pointerId);
+    } catch {
+      /* the pointer is already gone; the document listeners still end the drag */
+    }
+    this.setAttribute('data-dragging', '');
+    const rect = this.getBoundingClientRect();
+    const label = this.column.headerText ?? String(this.column.key);
+    this.reorderController.start(this.column.key, rect, this.#dragStartX, this.#dragStartY, label);
+  }
 
   #handleReorderPointerUp = (event: PointerEvent) => {
     if (event.pointerId !== this.#dragPointerId) return;
@@ -217,11 +261,16 @@ export default class ApexGridHeader<T extends object> extends LitElement {
     } catch {
       /* capture was already released */
     }
+    const hold = event.type === 'pointerup' ? this.#touchHold : null;
     this.#endReorder();
+    // A still long press is no drag: the context menu it held back opens now.
+    hold?.release();
   };
 
   /** Disarms the reorder and ends a drag in progress. */
   #endReorder() {
+    this.#touchHold?.cancel();
+    this.#touchHold = null;
     this.#listenReorder(false);
     if (this.#isDragging) {
       this.#isDragging = false;
@@ -306,7 +355,7 @@ export default class ApexGridHeader<T extends object> extends LitElement {
    */
   #placeMenu = () => {
     const menu = this.renderRoot.querySelector<HTMLElement>('[part="col-menu"]');
-    if (typeof menu?.showPopover !== 'function') return;
+    if (!menu || !supportsPopover(menu)) return;
     const kebab = this.renderRoot.querySelector('[part~="menu-btn"]')?.getBoundingClientRect();
     const grid = this.state.host.getBoundingClientRect();
     if (
@@ -318,7 +367,7 @@ export default class ApexGridHeader<T extends object> extends LitElement {
       this.#closeMenu(menu.matches(':focus-within'));
       return;
     }
-    if (!menu.matches(':popover-open')) menu.showPopover();
+    setInTopLayer(menu, true);
     const { left, right, bottom } = this.getBoundingClientRect();
     menu.style.top = `${bottom}px`;
     menu.style.left = `${isRTL(this) ? left : right - menu.getBoundingClientRect().width}px`;
@@ -405,6 +454,10 @@ export default class ApexGridHeader<T extends object> extends LitElement {
     } else {
       this.removeAttribute('data-reorderable');
     }
+    this.#panBlocker.listen(this.isDraggable);
+    // On a coarse pointer the resize handle widens to a touch target, and the
+    // header keeps its trailing action buttons clear of it (header-cell.scss).
+    this.toggleAttribute('data-resizable', Boolean(this.column.resizable));
     // aria-colindex stays in sync with the parent header row's numbering.
     if (this.colindex > 0) {
       this.setAttribute('aria-colindex', String(this.colindex));
@@ -610,6 +663,7 @@ export default class ApexGridHeader<T extends object> extends LitElement {
     return this.column.resizable
       ? html`<span
           part="resizable"
+          @click=${this.#besideButton ? this.#handleResizeClick : nothing}
           @dblclick=${this.#handleAutosize}
           @pointerdown=${this.#handleResizeStart}
         ></span>`
@@ -617,6 +671,11 @@ export default class ApexGridHeader<T extends object> extends LitElement {
   }
 
   protected override render() {
+    const sort = this.renderSortPart();
+    const filter = this.renderFilterButton();
+    const menu = this.renderMenuButton();
+    // A sort indicator that is no button takes no taps.
+    this.#besideButton = this.isSortable || filter !== nothing || menu !== nothing;
     return html`
       <div
         part=${partNameMap({
@@ -627,9 +686,9 @@ export default class ApexGridHeader<T extends object> extends LitElement {
       >
         ${this.renderContentPart()}
         <div part="actions">
-          ${this.renderSortPart()}
-          ${this.renderFilterButton()}
-          ${this.renderMenuButton()}
+          ${sort}
+          ${filter}
+          ${menu}
         </div>
       </div>
       ${this.renderResizePart()}

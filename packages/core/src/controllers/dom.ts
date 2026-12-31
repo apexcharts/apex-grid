@@ -182,9 +182,17 @@ export class GridDOMController<T extends object> implements ReactiveController {
    * Writes the grid host's `clientWidth` into `--apex-host-width`. Used by the
    * toolbar and paginator to clamp their width to the visible viewport so
    * horizontal scrolling doesn't drag them off-screen.
+   *
+   * Skipped while the host is not rendered (`display: none` on it or an
+   * ancestor, such as a hidden tab), which reads 0 wide: the toolbar would
+   * then wrap to two or three rows on the first frames after the host is
+   * shown again, until the observer's frame writes the real width, moving
+   * the header and body down meanwhile. Keeping the last width lays the
+   * first frame out at it.
    */
   public recomputeHostWidth(): void {
     const host = this.host as HTMLElement;
+    if (host.getClientRects().length === 0) return;
     const width = host.clientWidth;
     if (width === this.#lastHostWidth) return;
     host.style.setProperty('--apex-host-width', `${width}px`);

@@ -16,6 +16,7 @@ import {
   type LocaleParams,
   localize as resolveLocaleText,
 } from '../i18n/index.js';
+import { brand, isApexGrid, isGridBody, isGridCell, isGridRow } from '../internal/brand.js';
 import { DEFAULT_COLUMN_CONFIG, PIPELINE, SENTINEL_NODE } from '../internal/constants.js';
 import { connectDesignSystem, disconnectDesignSystem } from '../internal/design-system.js';
 import { adoptGridDocumentStyles } from '../internal/document-styles.js';
@@ -27,6 +28,7 @@ import {
   type ExportOptions,
 } from '../internal/export.js';
 import type { CellInteractionKind } from '../internal/feature-module.js';
+import { HeldRecords } from '../internal/held-records.js';
 import {
   insideTrialWatermark,
   noticeKeylessGrid,
@@ -55,6 +57,7 @@ import {
   serializeSort,
 } from '../internal/state-snapshot.js';
 import { GRID_TAG } from '../internal/tags.js';
+import { inTopLayer } from '../internal/top-layer.js';
 import type {
   ColumnConfiguration,
   ColumnGroupConfiguration,
@@ -77,7 +80,7 @@ import { watch } from '../internal/watch.js';
 import type { FilterExpression } from '../operations/filter/types.js';
 import type { SortExpression, SortingDirection, SortOptions } from '../operations/sort/types.js';
 import { styles as gridStyles } from '../styles/grid/grid.css.js';
-import ApexGridCell from './cell.js';
+import type ApexGridCell from './cell.js';
 import ApexFilterRow from './filter-row.js';
 import ApexGridGroupHeaderRow from './group-header-row.js';
 import ApexGridHeaderRow from './header-row.js';
@@ -808,6 +811,20 @@ function viewShapeChanged(fields: readonly string[] | null, before: unknown, aft
   return fields.some((field) => !Object.is(a[field], b[field]));
 }
 
+/**
+ * Whether an event `path` runs through the selection or expansion cell of
+ * `row` itself: the columns the row renders beside its data cells. Read from
+ * the row's own parts, so a row from another copy of this package counts.
+ */
+function isRowChrome(row: Element, path: EventTarget[]): boolean {
+  return path.some(
+    (node) =>
+      node instanceof Element &&
+      node.getRootNode() === row.shadowRoot &&
+      (node.part.contains('selection-cell') || node.part.contains('expansion-cell'))
+  );
+}
+
 /** Whether a memo key differs from the one its cached value was computed for. */
 function keyChanged(key: readonly unknown[], previous: readonly unknown[]): boolean {
   return key.some((value, i) => value !== previous[i]);
@@ -1103,14 +1120,23 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
    * Optional stable row-identity resolver.
    *
    * @remarks
-   * When provided, {@link ApexGrid.getState} captures selection / expansion /
-   * tree rows by the returned id, so they survive a wholesale {@link ApexGrid.data}
-   * reload. Without it those rows are captured by positional index into
-   * {@link ApexGrid.data}, which round-trips within a session but not across a
-   * data swap. The id must be unique per row and stable across reloads.
+   * When provided, a {@link ApexGrid.data} replace that hands back copies of
+   * the records (a refetch) carries the selection, the expanded rows, the
+   * expanded tree parents, the row pins and the manual row order onto the
+   * new records with the same ids, and a stale copy passed to the selection
+   * and expansion APIs (`selectedRows`, `selectRow`, `expandedRows`,
+   * `expandRow` and the like) is taken as the record with its id.
+   * {@link ApexGrid.getState} also captures those rows by id, so they survive
+   * a reload; without `rowId` they are captured by positional index into
+   * {@link ApexGrid.data}, which round-trips within a session but not across
+   * a data swap. Return the same id for a record across reloads. A row it
+   * gives no id for (it returns `null` or `undefined`, or throws), an
+   * unsaved draft for example, matches only as the same object. Rows may
+   * share an id: a row the grid still holds always stays itself, and a copy
+   * goes to a held record with its id that no other row took.
    */
   @property({ attribute: false })
-  public rowId?: (row: T) => string | number;
+  public rowId?: (row: T) => string | number | null | undefined;
 
   /**
    * Whether the grid will try to "resolve" its column configuration based on the passed
@@ -2012,16 +2038,29 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
   }
 
   /**
-   * The records undo history, the manual row order and row pins may still
-   * name after {@link ApexGrid.data} changes; anything naming another record is
-   * dropped. Defaults to `data`. A row model that writes only part of a larger
-   * record set into `data` (rows under a collapsed group leave `data` but stay
-   * cached and come back as the same objects) overrides this to also yield the
-   * records it keeps, so a collapse does not wipe them. Read only while there
-   * is history, a manual order or a pin to reconcile.
+   * The records undo history, the manual row order, row pins, the selection
+   * and the expanded rows may still name after {@link ApexGrid.data} changes;
+   * anything naming another record is dropped. Defaults to `data`. A row model
+   * that writes only part of a larger record set into `data` (rows under a
+   * collapsed group leave `data` but stay cached and come back as the same
+   * objects) overrides this to also yield the records it keeps, so a collapse
+   * does not wipe them, and yields each record once. Read only while there
+   * is something to reconcile.
    */
   protected historyRecords(): Iterable<T> {
     return this.data;
+  }
+
+  /**
+   * The records the selection and the expanded rows may still name after
+   * {@link ApexGrid.data} changes: {@link historyRecords}, the default, plus
+   * any a row model holds for those two alone (the selected and expanded
+   * rows a server row model keeps across a reset until their block loads
+   * again). Undo, the manual order and the pins never hold the extra rows.
+   * An override yields each record once.
+   */
+  protected selectionRecords(): Iterable<T> {
+    return this.historyRecords();
   }
 
   @watch('data')
@@ -2032,22 +2071,35 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     autoGenerateColumns(this);
     // Undo must not replay onto records the grid no longer holds.
     this.stateController?.history?.reconcile(() => this.historyRecords());
+    const selectionHeld = this.heldRecords;
+    // Picked on the first carry, so the records are still read only when
+    // there is something to carry.
+    let held: HeldRecords<T> | undefined;
+    const carry = (rows: T[]) => {
+      held ??= this.#carryRecords();
+      return held.carry(rows);
+    };
     // Tree controller needs to re-apply `defaultExpanded` against the new
-    // record set when data is swapped wholesale.
-    this.stateController?.tree?.resetForDataChange();
-    // The manual order and the pins hold row references: carry them onto the
-    // new records so they never point at objects the grid no longer shows.
-    const carry = (rows: T[]) => this.#carryRows(rows);
-    this.stateController?.rowReorder.resetForDataChange(carry);
-    this.stateController?.rowPin.resetForDataChange(carry);
+    // record set when data is swapped wholesale. Its expanded parents carry
+    // like the expanded rows below.
+    this.stateController?.tree?.resetForDataChange(carry);
     // Tree mode applies its flatten step synchronously here so the first
     // paint shows the right shape. Sort/filter/quickFilter still run via
     // the async pipeline on subsequent updates — they take this dataState
     // as input and re-apply tree at the end. Running tree both here and
-    // inside the pipeline is idempotent because `process` is pure.
+    // inside the pipeline is idempotent because `process` is pure. It runs
+    // before the carries below so they see which synthesized parents the
+    // new data still has.
     if (this.stateController?.tree?.enabled) {
       next = this.stateController.tree.process(next);
     }
+    // The manual order, the pins, the selection and the expanded rows hold row
+    // references: carry them onto the new records so they never point at
+    // objects the grid no longer shows.
+    this.stateController?.rowReorder.resetForDataChange(carry);
+    this.stateController?.rowPin.resetForDataChange(carry);
+    this.stateController?.selection.resetForDataChange((rows) => selectionHeld.match(rows));
+    this.stateController?.expansion.resetForDataChange((rows) => selectionHeld.carry(rows));
     // Run any feature-module row transforms (e.g. enterprise grouping) so
     // injected rows appear on first paint, not only after the async pipeline.
     // Identity pass-through when no modules are registered (community grid).
@@ -2057,16 +2109,54 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
   }
 
   /**
-   * `rows` matched in the records the grid still holds ({@link historyRecords},
-   * so rows a row model keeps cached survive): by `rowId` when set, else by
-   * identity.
+   * The selection and the expanded rows matched in the records the grid
+   * still holds for them ({@link selectionRecords}, so rows a row model
+   * keeps cached survive, plus the synthesized parents a tree still shows):
+   * by identity first, then by `rowId` for a row that left. The selection
+   * and expansion controllers also read it to take a copy kept from an
+   * earlier fetch as the record on screen.
    */
-  #carryRows(rows: T[]): T[] {
-    const rowId = this.rowId;
-    const records = [...this.historyRecords()];
-    if (rowId) return resolveRowRefs(serializeRowRefs(rows, [], rowId), records, rowId);
-    const present = new Set(records);
-    return rows.filter((row) => present.has(row));
+  protected readonly heldRecords = new HeldRecords<T>(
+    () => this.selectionRecords(),
+    () => this.data,
+    () => this.rowId,
+    (row) => this.stateController.tree.holdsPlaceholder(row)
+  );
+
+  #rowRefs?: HeldRecords<T>;
+
+  /**
+   * The manual order, the pins and a tree's expanded parents matched in
+   * {@link historyRecords}, as {@link heldRecords} matches the selection:
+   * the same matcher, and the same cached index, unless a subclass holds
+   * extra rows for the selection alone ({@link selectionRecords}).
+   */
+  get #rowRefRecords(): HeldRecords<T> {
+    this.#rowRefs ??=
+      this.selectionRecords === ApexGrid.prototype.selectionRecords
+        ? this.heldRecords
+        : new HeldRecords<T>(
+            () => this.historyRecords(),
+            () => this.data,
+            () => this.rowId,
+            (row) => this.stateController.tree.holdsPlaceholder(row)
+          );
+    return this.#rowRefs;
+  }
+
+  /**
+   * The matcher one data change carries the manual order, the pins and a
+   * tree's expanded parents with: {@link #rowRefRecords}, except while a
+   * subclass that overrides {@link selectionRecords} returns the very same
+   * iterable from both (the data array, as an enterprise grid over client
+   * data does): then {@link heldRecords}, so every carry of the change
+   * shares the one id index the first of them builds. Only a grid that
+   * overrides it calls the two methods to compare them.
+   */
+  #carryRecords(): HeldRecords<T> {
+    const own = this.#rowRefRecords;
+    if (own === this.heldRecords) return own;
+    return this.selectionRecords() === this.historyRecords() ? this.heldRecords : own;
   }
 
   @watch('pagination')
@@ -3428,13 +3518,15 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
    * the one that owns it. This grid's shadow root counts as the grid: a
    * focus event between two of its elements (the body and a pinned band, or
    * two band rows) stops there, since both sides retarget to the host.
+   * Elements are recognized by their brand, not their class, so a grid from
+   * another copy of this package counts too (see internal/brand.ts).
    *
    * @param event - an event that reached this grid.
    */
   public ownsEvent(event: Event): boolean {
     for (const node of event.composedPath()) {
       if (node === this || node === this.scrollContainer || node === this.shadowRoot) return true;
-      if (node instanceof ApexGrid || node instanceof ApexVirtualizer) return false;
+      if (isApexGrid(node) || isGridBody(node)) return false;
     }
     return false;
   }
@@ -3466,7 +3558,7 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     this.#syncBodyTabStop();
     const focused = this.renderRoot instanceof ShadowRoot ? this.renderRoot.activeElement : null;
     if (
-      focused instanceof ApexGridRow &&
+      isGridRow(focused) &&
       focused.parentElement === this.scrollContainer &&
       (focused.index < first || focused.index > last)
     ) {
@@ -3478,16 +3570,14 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
   /** The body cell an event started on, when that cell is one of this grid's. */
   #ownCell(event: Event): ApexGridCell<T> | undefined {
     if (!this.ownsEvent(event)) return undefined;
-    return event.composedPath().find((el) => el instanceof ApexGridCell) as
-      | ApexGridCell<T>
-      | undefined;
+    return event.composedPath().find(isGridCell<T>);
   }
 
   @eventOptions({ capture: true })
   protected bodyClickHandler(event: MouseEvent) {
     if (!this.ownsEvent(event)) return;
     const path = event.composedPath();
-    const target = path.find((el) => el instanceof ApexGridCell) as ApexGridCell<T> | undefined;
+    const target = path.find(isGridCell<T>);
     if (target) {
       // A cell in a pinned band is named by its band and its place there.
       this.stateController.active = activeNodeAt(
@@ -3501,15 +3591,17 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
       if (!target.editing) target.focus({ preventScroll: true });
       return;
     }
-    const row = path.find((el) => el instanceof ApexGridRow) as ApexGridRow<T> | undefined;
+    const row = path.find(isGridRow<T>);
     if (!row) return;
-    const { column } = this.stateController.active;
     // A row a feature module renders full width (a group header, a total
-    // row) has no cells; a click on its focus target makes it the active
-    // row, keeping the column (the clamp settles it when nothing was active).
+    // row) has no cells, and the selection checkbox and the expansion toggle
+    // sit outside the cells. A click on either makes the row the active row,
+    // keeping the column, and puts focus on the row's focus target: the
+    // control it landed on (a chevron, a checkbox) would keep focus, and the
+    // grid's keys do not act on a control, so the arrows would stop there.
     const cell = row.presentedCell;
-    if (cell && path.includes(cell)) {
-      this.stateController.active = activeNodeAt(column, row.index, row.band);
+    if ((cell && path.includes(cell)) || isRowChrome(row, path)) {
+      this.stateController.navigation.focusRow(row.index, row.band);
     }
     // A click in a detail panel leaves the cursor alone. Moving it would
     // re-render the rows, and the panel's template with them: a template
@@ -3526,10 +3618,10 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     if (!this.ownsEvent(event)) return;
     const origin = event.composedPath()[0];
     const fromBody = this.scrollContainer.isSameNode(event.target as HTMLElement);
-    const row = event.target instanceof ApexGridRow ? event.target : null;
+    const row = isGridRow<T>(event.target) ? event.target : null;
     const fromPanel = row !== null && row.detailPanel === origin;
     const fromCell =
-      (origin instanceof ApexGridCell && !origin.editing) ||
+      (isGridCell(origin) && !origin.editing) ||
       (row !== null && row.presentedCell === origin) ||
       fromPanel;
     if (!fromBody && !fromCell) return;
@@ -3753,12 +3845,16 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
    * here, next to the row ghost, rather than in the header row: a fixed
    * element still paints inside its parent's stacking context, so inside the
    * header row it slid under the group header row and the pinned-top band.
+   * Both ghosts are shown in the top layer, where their viewport coordinates
+   * hold even under a transformed, filtered or contained ancestor.
    */
   protected renderColumnDragGhost() {
     const state = this.stateController.reordering.state;
     if (!state) return nothing;
     return html`<div
       part="drag-ghost"
+      popover="manual"
+      ${inTopLayer}
       style=${styleMap({
         left: `${state.ghostX}px`,
         top: `${state.ghostY}px`,
@@ -3781,6 +3877,8 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     if (!ghost) return nothing;
     return html`<div
       part="row-drag-ghost"
+      popover="manual"
+      ${inTopLayer}
       style=${styleMap({
         left: `${ghost.x}px`,
         top: `${ghost.y}px`,
@@ -3879,6 +3977,8 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     this.stateController.setAnnouncement(message);
   }
 }
+
+brand(ApexGrid, 'grid');
 
 declare global {
   interface HTMLElementTagNameMap {

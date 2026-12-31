@@ -113,6 +113,15 @@ export interface PresentedRow {
   readonly level?: number;
   /** Optional `aria-expanded` for the row element; omit for non-expandable rows. */
   readonly expanded?: boolean;
+  /**
+   * Expands (`true`) or collapses (`false`) the row, for the keyboard. With
+   * {@link expanded} set, Enter and Space toggle the row, ArrowRight expands
+   * it and ArrowLeft collapses it (mirrored in a right-to-left grid), and
+   * Alt+ArrowDown / Alt+ArrowUp expand / collapse it. Without it the row has
+   * no expand key, so a chevron in {@link content} should then keep its own
+   * tab stop.
+   */
+  readonly setExpanded?: (expanded: boolean) => void;
   /** Shadow part for the container element; defaults to `group-row`. */
   readonly part?: string;
   /**
@@ -156,6 +165,12 @@ export interface RowAria {
   readonly level?: number;
   /** `aria-expanded` for the row element; omit for non-expandable rows. */
   readonly expanded?: boolean;
+  /**
+   * Expands (`true`) or collapses (`false`) the row, for the keyboard: with
+   * {@link expanded} set, Alt+ArrowDown and Alt+ArrowUp call it (the plain
+   * arrows keep moving between the row's cells).
+   */
+  readonly setExpanded?: (expanded: boolean) => void;
 }
 
 /**

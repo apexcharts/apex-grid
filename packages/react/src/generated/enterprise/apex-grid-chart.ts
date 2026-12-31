@@ -1,6 +1,6 @@
 'use client';
 // GENERATED FROM custom-elements.json - do not edit by hand.
-// Manifest input hash: 1f71df978323
+// Manifest input hash: 20e710135e3d
 // Regenerate with `npm run generate`.
 
 import * as React from 'react';
@@ -24,6 +24,7 @@ export type ApexGridChartSettableProp =
   | 'grid'
   | 'heading'
   | 'height'
+  | 'maxCategories'
   | 'mode'
   | 'open'
   | 'source'

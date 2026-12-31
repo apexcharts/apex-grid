@@ -238,6 +238,13 @@ $star-size: #{rem(14px)};
     font: inherit;
 }
 
+// Opened above the cell when there is not room for it below (set by the
+// editor, which also caps `max-block-size` to the room it has).
+[part~='select-popover'][data-placement='top'] {
+    inset-block: auto 100%;
+    margin: 0 0 #{rem(2px)};
+}
+
 [part~='select-option'] {
     display: block;
     padding: #{rem(6px)} #{rem(12px)};

@@ -1,16 +1,25 @@
 import { isRTL } from 'apex-commons';
 import type { ColumnConfiguration } from 'apex-grid';
 import {
-  ApexGrid,
   type ColumnMenuProvider,
   type GridFeatureModule,
   type GridHost,
+  isApexGrid,
   type StateController,
+  viewportSize,
 } from 'apex-grid/internal';
 import type { ReactiveController } from 'lit';
 import { html, nothing, render } from 'lit';
 import { carryGridTheme } from './carry-theme.js';
 import { captureFocus, type FocusReturn, returnFocus } from './focus-return.js';
+import {
+  ensureStyle,
+  mountOverlay,
+  overlayHost,
+  placeFixed,
+  unmountOverlay,
+  whenOverlayHostCloses,
+} from './overlay-host.js';
 import {
   clipboardCell,
   RANGE_SELECTION_MODULE_ID,
@@ -63,6 +72,12 @@ export interface ContextMenuItem<T extends object = any> {
 }
 
 const MENU_STYLE_ID = 'apex-grid-context-menu-style';
+// The menu itself is never a popover: where the browser has them it joins the top layer held in an
+// empty layer element (see mountOverlay), so a page's rules for its own popovers ([popover],
+// :popover-open) reach only that layer and neither move nor restyle the menu. An app's own rules
+// for the menu cascade with these as on any element: one more specific than this selector
+// (body .apex-grid-context-menu) changes its padding, border or colours. Its height is set nowhere
+// here (only a 180px minimum width), so a capped height that scrolls needs nothing more.
 const MENU_CSS = `
 .apex-grid-context-menu {
   position: fixed;
@@ -103,18 +118,12 @@ const MENU_CSS = `
   background: var(--_ag-hairline, #eef0f4);
 }`;
 
-function ensureStyle(): void {
-  if (document.getElementById(MENU_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = MENU_STYLE_ID;
-  style.textContent = MENU_CSS;
-  document.head.appendChild(style);
-}
-
 /**
  * Enterprise feature: a right-click **context menu** on cells and headers. Listens for `contextmenu`
  * (and Shift+F10 / the Menu key) on the grid host, resolves the target column/row from the event's
- * `composedPath()`, and shows a keyboard-navigable menu portaled to `document.body`.
+ * `composedPath()`, and shows a keyboard-navigable menu portaled to `document.body`, or into the
+ * modal dialog or popover the grid sits in, in the top layer either way where the browser supports
+ * the Popover API and a fixed element above the page otherwise (see mountOverlay).
  *
  * Default items: sort asc/desc/clear, pin start/end/unpin, hide column, and copy (cells). Override
  * via {@link items}. Opt in with `ApexGridEnterprise.use(contextMenuModule)` (the `/define` entry
@@ -139,8 +148,9 @@ export class ContextMenuController<T extends object>
   /** The header kebab the open menu was opened from, so a second press closes it. */
   #anchor: HTMLElement | null = null;
   /**
-   * The grid's direction, resolved when the root menu opens. The menus live on the
-   * body, so they take it explicitly rather than inheriting the page's.
+   * The grid's direction, resolved when the root menu opens. The menus live outside the grid
+   * (on the body, or in the dialog or popover it sits in), so they take it explicitly rather
+   * than inheriting the page's.
    */
   #rtl = false;
 
@@ -230,7 +240,7 @@ export class ContextMenuController<T extends object>
    * grid element on its path is this host, not a nested (master-detail) grid.
    */
   #owns(path: EventTarget[]): boolean {
-    return path.find((node) => node instanceof ApexGrid) === this.host;
+    return path.find(isApexGrid) === this.host;
   }
 
   /**
@@ -370,7 +380,8 @@ export class ContextMenuController<T extends object>
 
   /** Open the root menu for `target`; `false` when the opening event was cancelled or empty. */
   #openAt(target: ContextMenuTarget<T>, x: number, y: number): boolean {
-    ensureStyle();
+    const host = overlayHost(this.host as unknown as Element);
+    ensureStyle(host, MENU_STYLE_ID, MENU_CSS);
     this.#close();
     this.#target = target;
 
@@ -394,12 +405,22 @@ export class ContextMenuController<T extends object>
     this.#rtl = isRTL('auto', this.host as unknown as Element);
     const menu = this.#spawnMenu(detail.items);
     const rect = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - rect.width - 4))}px`;
-    menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - rect.height - 4))}px`;
+    // Held inside the viewport, clear of its scrollbars.
+    const view = viewportSize(menu.ownerDocument);
+    placeFixed(
+      menu,
+      Math.max(4, Math.min(x, view.width - rect.width - 4)),
+      Math.max(4, Math.min(y, view.height - rect.height - 4))
+    );
     this.#focusFirst(menu);
     document.addEventListener('pointerdown', this.#onOutside, true);
+    // A menu left open in a closed dialog would come back with it, stale.
+    this.#stopHostWatch = whenOverlayHostCloses(host, this.#close);
     return true;
   }
+
+  /** Stops watching the dialog or popover the open menu sits in (see whenOverlayHostCloses). */
+  #stopHostWatch: (() => void) | null = null;
 
   #spawnMenu(items: ContextMenuItem<T>[]): MenuEl<T> {
     const menu = document.createElement('div') as MenuEl<T>;
@@ -408,9 +429,16 @@ export class ContextMenuController<T extends object>
     // The grid's direction, which also mirrors the submenu caret (a bidi-mirrored glyph).
     menu.dir = this.#rtl ? 'rtl' : 'ltr';
     menu.__items = items;
-    // On the body so the grid never clips it; carry the grid's theme with it.
+    // Measured before it is placed (see #openAt, #openSubmenu): with no left of its own its width
+    // would shrink to the room beside wherever the engine puts it or the layer that holds it (past
+    // a page's wide gutter, at the far edge of an RTL dialog). Placement writes both again.
+    menu.style.left = '0px';
+    menu.style.top = '0px';
+    // Outside the grid so it never clips it; carry the grid's theme with it. In the top layer
+    // wherever it mounts (where the browser has one), so it paints above an overlay opened before
+    // it there (an open chart popover, a column menu) and takes the clicks on its items.
     carryGridTheme(this.host, menu);
-    document.body.appendChild(menu);
+    mountOverlay(this.host as unknown as Element, menu, 'always');
     this.#menus.push(menu);
     render(
       html`${items.map(
@@ -450,14 +478,17 @@ export class ContextMenuController<T extends object>
     this.#closeFrom(this.#menus.indexOf(parentMenu) + 1);
     const child = this.#spawnMenu(item.submenu ?? []);
     child.__parentButton = button;
+    // All in viewport pixels, as placeFixed takes them: the child's rect, not its offset size,
+    // which a page's or an ancestor's CSS zoom leaves unscaled.
     const rect = button.getBoundingClientRect();
-    const before = rect.left - child.offsetWidth;
+    const size = child.getBoundingClientRect();
+    const view = viewportSize(child.ownerDocument);
+    const before = rect.left - size.width;
     const after = rect.right;
-    const fitsAfter = after + child.offsetWidth <= window.innerWidth - 4;
+    const fitsAfter = after + size.width <= view.width - 4;
     const left = (this.#rtl ? before >= 4 || !fitsAfter : !fitsAfter) ? before : after;
-    const top = Math.min(rect.top, window.innerHeight - child.offsetHeight - 4);
-    child.style.left = `${Math.max(4, left)}px`;
-    child.style.top = `${Math.max(4, top)}px`;
+    const top = Math.min(rect.top, view.height - size.height - 4);
+    placeFixed(child, Math.max(4, left), Math.max(4, top));
     this.#focusFirst(child);
   }
 
@@ -559,7 +590,7 @@ export class ContextMenuController<T extends object>
       const menu = this.#menus.pop()!;
       menu.removeEventListener('keydown', this.#onMenuKeydown);
       render(html``, menu);
-      menu.remove();
+      unmountOverlay(menu);
     }
   }
 
@@ -568,6 +599,8 @@ export class ContextMenuController<T extends object>
       this.#closeFrom(0);
       document.removeEventListener('pointerdown', this.#onOutside, true);
     }
+    this.#stopHostWatch?.();
+    this.#stopHostWatch = null;
     this.#target = null;
     // Deliberately not restored on outside-pointerdown: the user clicked elsewhere.
     this.#restoreFocus = null;

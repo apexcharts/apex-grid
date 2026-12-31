@@ -1,5 +1,6 @@
 import type { DataPipelineConfiguration, FilterExpression, SortExpression } from 'apex-grid';
 import type { AdvancedFilterModel } from './advanced-filter.js';
+import { type KeptRecords, KeptRows, type KeptRowsHost, namedRows } from './kept-rows.js';
 
 export const ROWS_LOADED_EVENT = 'apex-rows-loaded';
 
@@ -190,7 +191,7 @@ export interface RowsLoadFailedDetail {
 }
 
 /** The minimal grid surface the manager drives (avoids a circular import). */
-export interface InfiniteHost<T extends object> extends ServerQueryHost<T> {
+export interface InfiniteHost<T extends object> extends ServerQueryHost<T>, KeptRowsHost<T> {
   data: T[];
   readonly shadowRoot: ShadowRoot | null;
   addEventListener: HTMLElement['addEventListener'];
@@ -235,6 +236,8 @@ export class InfiniteRowModelManager<T extends object> {
   #lastKey = '';
   #resetQueued = false;
   #virtualizer: HTMLElement | null = null;
+  /** The selected and expanded rows a reset keeps until their block loads again. */
+  readonly #kept = new KeptRows<T>();
   readonly #pipeline = passthroughPipeline<T>(() => {
     if (this.#started) this.#detectChange();
   });
@@ -249,20 +252,26 @@ export class InfiniteRowModelManager<T extends object> {
 
   // --- lifecycle -----------------------------------------------------------
 
-  /** Begin server-side mode: initial fetch. The grid then installs `pipeline`. */
+  /**
+   * Begin server-side mode: initial fetch. The grid then installs `pipeline`.
+   * Rows selected before the model starts are not its records, so the first
+   * load keeps none of them.
+   */
   public start(): void {
     this.#started = true;
     this.#lastKey = serverQueryKey(this.host);
-    this.reset();
+    this.#kept.clear();
+    this.#reload();
   }
 
   /**
-   * Tear down: drop in-flight blocks and remove the listener. The grid then
-   * puts back the pipeline it composes without this model.
+   * Tear down: drop in-flight blocks, the kept rows and the listener. The
+   * grid then puts back the pipeline it composes without this model.
    */
   public stop(): void {
     this.#seq += 1;
     this.#loading.clear();
+    this.#kept.clear();
     this.#virtualizer?.removeEventListener('rangeChanged', this.#onRange as EventListener);
     this.#virtualizer = null;
     this.#started = false;
@@ -288,13 +297,36 @@ export class InfiniteRowModelManager<T extends object> {
     return row === this.#placeholder;
   }
 
+  /**
+   * The selected and expanded rows the last reset kept that no loaded block
+   * has brought back yet (see {@link KeptRows}). Never a loaded row, so the
+   * grid holds each record once.
+   */
+  public keptRecords(): KeptRecords<T> {
+    return this.#kept;
+  }
+
   /** Discard the cache and refetch from the top (e.g. after a server-side mutation). */
   public refresh(): void {
     this.reset();
   }
 
-  /** Reset cache + counts and reload the first block and the visible range. */
+  /**
+   * Reset cache + counts and reload the first block and the visible range.
+   * The loaded rows selected or expanded now stay held until a loaded block
+   * brings them back, so a sort, a filter or a refresh does not drop them.
+   */
   public reset(): void {
+    this.#kept.keep(namedRows(this.host, this.#kept, () => this.#loadedRows()));
+    this.#reload();
+  }
+
+  /** Every row of the loaded blocks. */
+  *#loadedRows(): Iterable<T> {
+    for (const rows of this.#loaded.values()) yield* rows;
+  }
+
+  #reload(): void {
     this.#seq += 1;
     this.#loaded.clear();
     this.#loading.clear();
@@ -377,14 +409,21 @@ export class InfiniteRowModelManager<T extends object> {
       this.#failed.add(block);
       return;
     }
+    const { rowCount } = result;
+    // A block requested past the end before the end was known (the prefetch
+    // runs one block ahead) holds nothing once a shorter block set the count.
+    if (typeof rowCount !== 'number' && this.#exact && startRow >= this.#rowCount) return;
     this.#loaded.set(block, result.rows);
+    this.#kept.loaded(result.rows, this.host.rowId);
 
-    if (typeof result.rowCount === 'number') {
-      this.#rowCount = result.rowCount;
+    if (typeof rowCount === 'number') {
+      this.#rowCount = rowCount;
       this.#exact = true;
     } else if (result.rows.length < this.#blockSize) {
-      // Short block ⇒ we've hit the end.
-      this.#rowCount = startRow + result.rows.length;
+      // Short block ⇒ we've hit the end. Once the end is known a later short
+      // block can only move it earlier, never back out.
+      const end = startRow + result.rows.length;
+      this.#rowCount = this.#exact ? Math.min(this.#rowCount, end) : end;
       this.#exact = true;
     } else if (!this.#exact && startRow + result.rows.length + this.#blockSize > this.#rowCount) {
       // Keep a trailing placeholder block so the user can scroll further. A full

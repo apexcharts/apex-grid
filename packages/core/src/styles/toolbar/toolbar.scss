@@ -26,15 +26,23 @@ $accent: var(--cell-active-border-color, var(--_ag-brand));
     max-width: var(--apex-host-width, 100%);
 }
 
+// One row while the search and the actions fit. On a host too narrow for both
+// the actions drop to a second row instead of running past the clamped
+// toolbar edge, where they could not be seen, tapped or scrolled to.
 [part='toolbar'] {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: rem(8px);
     padding: var(--_ag-toolbar-pad);
 }
 
+// The basis is the narrowest search worth keeping on the actions' row: below
+// it the row wraps. `min-inline-size: 0` lets it shrink past the native
+// input's intrinsic width (about 190 to 220px depending on the engine).
 [part='toolbar-search'] {
-    flex: 1;
+    flex: 1 1 rem(160px);
+    min-inline-size: 0;
     max-width: rem(360px);
 }
 
@@ -97,10 +105,15 @@ $accent: var(--cell-active-border-color, var(--_ag-brand));
 }
 
 // Trailing actions area — pushes to the end of the toolbar via margin-inline-start.
+// Its buttons wrap among themselves too, for a host narrower than the actions
+// alone (long labels in some locales), and stay end-aligned on every row.
 [part='toolbar-actions'] {
     display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
     gap: rem(4px);
+    min-inline-size: 0;
     margin-inline-start: auto;
 }
 

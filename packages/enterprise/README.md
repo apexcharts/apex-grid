@@ -36,6 +36,14 @@ npm install apex-grid-enterprise apex-grid lit
 `apex-grid` and `lit` are peer dependencies shared with the community package:
 install a single copy of each.
 
+Without a bundler (script tags, an import map, or a CDN that serves each entry
+point as its own file), load only the enterprise entry: `apex-grid-enterprise/define`
+(or the enterprise bundle) also registers `<apex-grid>` and the elements the two
+grids share. Loading `apex-grid` or `apex-grid/define` as well puts a second copy
+of the core on the page. The grids still work, but the copy that loads first owns
+the shared elements, so two copies of different versions can render rows that
+lack the newer copy's features.
+
 [`apexcharts`](https://www.npmjs.com/package/apexcharts) is an **optional** peer
 dependency, used only by the integrated charts (`renderChart()`). It is loaded
 through a dynamic `import()`, so a grid that never charts neither bundles nor
@@ -74,6 +82,14 @@ as the grid does.
 Body rows are recycled by default, as in `apex-grid` (`rowRecycling`, see Row
 recycling in the `apex-grid` README for the template rules). Set
 `row-recycling="false"` on `<apex-grid-enterprise>` to keep record-keyed rows.
+
+Size the grid as for `apex-grid` (see Size the host in its README). For very large
+data, such as an infinite or server-side row model with a large `rowCount`, give the
+grid a bounded height: it then scrolls its own rows and reaches every one of them. A
+grid sized to its rows (`height: auto`, scrolled by the page or by a container around
+it) grows with its rows only up to 8,200,000px, the most every browser lays out, so
+past about 227,000 rows at the default 36px row height the rows below that height
+are never shown.
 
 ### Composing only the features you use
 
@@ -171,6 +187,12 @@ grid.getGroups();                                 // GroupRowMeta<T>[]
 
 Cancellable `groupExpanding` and follow-up `groupExpanded` events fire on toggle.
 
+The group chevrons are not tab stops, so Tab leaves the grid in one step. On a
+focused group header, Enter and Space toggle the group, ArrowRight expands a
+collapsed group and ArrowLeft collapses an expanded one (mirrored in a
+right-to-left grid), and Alt+ArrowDown / Alt+ArrowUp expand / collapse it. A
+click on a chevron leaves focus on its header, so the arrows carry on from there.
+
 ## Pivoting
 
 Reshape data into a cross-tab: pick the row dimension(s), the column(s) to pivot
@@ -214,7 +236,9 @@ With more than one measure, or more than one column-dimension field, the value
 columns group under **spanning headers**. `pivotOn` accepts an ordered list; the
 first field heads the spanning group (core column groups are one level deep, so
 inner fields fold into the leaf header). `getPivotColumnGroups()` returns the
-generated groups.
+generated groups. CSV and XLSX exports put the spanning value in front of each
+leaf header (`Engineering · Salary (Sum)`, `AMER · Junior`), so every exported
+column names its pivot value; pass `includeGroupHeaders: false` to leave it out.
 
 `pivotOptions` adds **subtotals** (a row after each first-dimension value; needs
 a multi-field row dimension) and a **grand total**:
@@ -244,7 +268,8 @@ grid.pivotOptions = { expandable: true, defaultExpanded: true, grandTotal: 'bott
 ```
 
 `defaultExpanded` accepts `true` / `false` / a depth threshold. Clicking a chevron
-toggles a node; total rows still compose. In expandable mode the `subtotals` option
+toggles a node, and so do Alt+ArrowDown / Alt+ArrowUp (expand / collapse) on the
+active row; total rows still compose. In expandable mode the `subtotals` option
 is ignored (parent rows already are the subtotals). `getState()` / `setState()` save
 and restore `pivotOptions` and the nodes the user expanded or collapsed.
 
@@ -368,6 +393,26 @@ grid.selectRange(/* start, end */); // programmatic selection
 // the grid emits 'apex-range-changed' with the current selection stats
 ```
 
+The range follows the keyboard: arrows, Home/End, Page Up/Down,
+Ctrl/Cmd+Home/End and Tab out of an editor move it onto the new active cell,
+while Shift+Arrow, Shift+Home/End and Ctrl/Cmd+Shift+Home/End extend it. A
+click on a row's checkbox, expansion chevron or group toggle moves the active
+cell to that row but leaves the range where it was; the next arrow key
+collapses it onto the active cell, and when the active cell is outside the
+range, Shift+Arrow starts a new range from it. With
+nothing selected, copy, paste, `pasteText` and `fillTo` start from the active
+cell. On a touch screen a tap selects a cell, and a pan that starts on a cell
+leaves the selection and the active cell as they were. Press and hold a cell for
+about a third of a second to anchor a range there, then drag to extend it (the
+grid scrolls at its edges), and the pressed cell takes focus, so a hardware
+keyboard's arrows and Ctrl/Cmd+C act on the range right away; a hold that lifts
+without moving opens the context menu where the platform fires a long-press one
+(Android, not iOS). A press on a link, a control, editable content or an open
+editor in a cell only taps, so it keeps the
+browser's own long-press menu, and a second finger leaves the gesture to the
+browser (a pinch zooms). A pen selects like a mouse unless the device has a
+touch screen.
+
 Ctrl/Cmd+C copies the selection as tab-separated text (cells holding a tab, a
 line break or a quote are quoted, as spreadsheets do). Ctrl/Cmd+V, `pasteText`,
 the fill handle and `fillTo` write only into cells the user could edit by hand,
@@ -397,13 +442,22 @@ export menu, alongside the community grid's CSV (CSV export stays free).
 
 ```ts
 const bytes = grid.exportToXLSX({ filename: 'users', sheetName: 'Users' });
-// options: { filename?, sheetName?, source?, columns? }, returns Uint8Array
+// options: { filename?, sheetName?, source?, columns?, includeGroupHeaders? }, returns Uint8Array
 ```
+
+As in CSV export, a column under a column group (a pivot's spanning header
+included) is headed by its group and then its own label (`Engineering · Salary
+(Sum)`); `includeGroupHeaders: false` writes the column labels alone.
 
 ## Master / detail grids
 
 Give each expandable row its own embedded child grid. Provide the child columns
-and a (sync or async) data getter; detail grids are cached per row.
+and a (sync or async) data getter; detail grids are cached per row. With the
+grid's `rowId` set, a refresh that hands back copies of the rows keeps each
+open detail grid (also one scrolled out of view), with its rows, selection and
+sort, instead of building and fetching it again; `refreshDetail(row)` still
+drops it. A row that was collapsed at the refresh, or that left the data and
+came back, gets a fresh detail grid and a new `getDetailData` call.
 
 ```ts
 grid.masterDetail = {
@@ -416,15 +470,21 @@ grid.refreshDetail(row); // drop a row's cached detail grid to force a reload
 ```
 
 Set `masterDetail` back to `null` to turn it off; the grid restores the
-`expansion` config it had before. When `getDetailData` rejects or throws, the
-detail shows empty and the data is requested again the next time that detail
-is shown. Style the panel with `apex-grid-enterprise::part(master-detail)` and
+`expansion` config it had before. From the keyboard, Alt+ArrowDown opens the
+active row's detail and Alt+ArrowUp closes it (also with the open panel
+focused); the expansion chevrons are not tab stops. When `getDetailData` rejects
+or throws, the detail shows empty and the data is requested again the next time
+that detail is shown, or, with `rowId`, when a refresh moves the open detail to
+the reloaded copy of its row. Style the panel with `apex-grid-enterprise::part(master-detail)` and
 the nested grid with `::part(detail-grid)`.
 
 A detail grid takes the master's `rowRecycling` setting when it is created, so
 a master with `rowRecycling = false` gets record-keyed detail grids too. A
 `masterDetail.configureDetail(grid, context)` hook runs after that and can
-still set its own.
+still set its own. It receives one context per detail grid, and the grid keeps
+it current: `context.data` is the row the detail shows under (after a `rowId`
+refresh too), so a value written from the detail back to its master row lands
+on the current record, and `context.rowIndex` is updated on each render.
 
 ## Integrated charts
 
@@ -495,18 +555,55 @@ registered (the `/define` entry does this for you).
 
 Ways to start a chart, and a few panel niceties:
 
-- **On a selection** a floating **Chart** button appears over the grid, and **Alt+F1**
-  charts the current cell range from the keyboard.
+- **On a selection** of more than one cell, or of a single number, a floating **Create
+  chart** button appears in the lower-right corner of the visible part of the grid body
+  (never over the paginator), and **Alt+F1** charts the current cell range from the
+  keyboard. The button hides while the grid is scrolled out of view, hidden (a tab with
+  `display: none`) or under a fixed bar of the page.
 - **On a grouped / pivoted view** the right-click menu offers **"Chart this view"**
   (it charts the group/pivot model); with a plain selection it offers **"Chart range"**.
 - The type gallery is grouped (cartesian / circular / statistical) with an icon per
   type; **Auto** is a "Suggested" badge. A dialog chart's heading **auto-titles** from
   the mapping ("Revenue by Region") and is **double-click-to-rename**.
 
+**Large ranges and views.** A chart draws at most its first 500 categories, so a chart
+of a large range or view opens at once instead of stalling the page, and the panel then
+says so ("Showing the first 500 of 15,000 categories", the `chart.truncated` locale key).
+A live `source="view"` panel applies the same budget on every redraw. Set `maxCategories`
+(or the `max-categories` attribute) on a panel to change it, or
+`ApexGridChart.defaultMaxCategories` for every panel that sets none, the ones the grid
+opens included; `Infinity` draws every category. Past 100 categories the category axis
+labels an evenly spaced sample and data labels are off, as a label per point no longer
+fits. `renderChart()` and `createRangeChart()` take the same `maxCategories` option.
+
+```ts
+import { ApexGridChart } from 'apex-grid-enterprise';
+
+ApexGridChart.defaultMaxCategories = 1000; // every chart panel from now on
+chart.maxCategories = Infinity;            // this panel: draw every category
+```
+
 ### Floating panels and the keyboard
 
 A dialog chart panel and the Ask AI dialog float beside the live grid, so they are
 non-modal: you can keep working in the grid, or in another panel, while one is open.
+
+A grid inside a modal `<dialog>` (opened with `showModal()`) or an open popover keeps
+these panels, the context menu and the Create chart button usable: they open inside that
+dialog or popover, above it, instead of on the page behind it. Escape in a panel or menu
+closes only that panel or menu, and closing the dialog closes them.
+
+Where the browser supports the Popover API, the context menu, a chart's Format, Data and
+Export popovers, and the chart and Ask AI panels of a grid inside a dialog or popover join
+the top layer, each held in an empty `[data-apex-overlay]` element. The overlay itself is
+not a popover, so page rules for `[popover]` or `:popover-open` neither move nor restyle
+it, and a `[popover]::backdrop` rule does not dim the page behind it. The theme tokens
+reach them as on any element. Use a descendant selector to reach them
+(`body .apex-grid-context-menu`, not `body > .apex-grid-context-menu`), and to change a
+property the grid sets on them (padding, border, background, font) use a selector more
+specific than the grid's own, for example `body .apex-grid-context-menu` or
+`html apex-grid-chart [part="format-menu"]`. The menu's height is left to you:
+`.apex-grid-context-menu { max-height: 240px; overflow: auto; }` caps and scrolls a long menu.
 
 | Key | In a floating panel | In the grid |
 | --- | --- | --- |
@@ -593,8 +690,12 @@ live-validated formula input with an `A1 = column` legend); calc fields ride thr
 ### Format popover
 
 The toolbar's **Format** popover surfaces the handful of options users change most
-often, layered over `apexOptions` so it only touches the keys you set. All are
-available programmatically via the `format` property (`ChartFormat`):
+often, layered over `apexOptions` so it only touches the keys you set. Like the
+Data and Export popovers, it closes with Escape, with its toggle, with a click, tap
+or right-click outside it, or when focus moves into another floating panel (a chart
+opened with Alt+F1, the Ask AI panel, or F6 to one); dragging or resizing the chart dialog, or panning the
+page with a finger, leaves it open. All are available programmatically via the
+`format` property (`ChartFormat`):
 
 ```ts
 chart.format = {
@@ -752,6 +853,16 @@ grid.refreshRows();     // refetch after a server-side mutation
 The grid emits `apex-rows-loaded` (`detail: { rowCount, exact, loadedBlocks,
 blockSize }`) so you can show live load status.
 
+**Selection across a reload.** A sort, a filter, a quick filter or
+`refreshRows()` reloads the rows from the first block. Selected and expanded
+rows stay selected and expanded meanwhile, and each one is matched again when a
+loaded block brings it back: the same object keeps its checkbox and its open
+detail panel. When `getRows` returns new objects on every fetch (JSON from a
+server, say), set `rowId` so the selection and the open details move onto the
+reloaded copies; without it a reloaded row is a different row, and the old
+object stays in `selectedRows` with nothing ticked on screen. Row pins, the
+manual row order and undo history do not carry over a reload.
+
 **Failed requests.** When `getRows` rejects, the grid fires
 `apex-rows-load-failed` (`detail: { startRow, endRow, error, retrying }`) and
 retries the block: by default up to 2 more times, after 1000 ms and then
@@ -798,9 +909,16 @@ grid.refreshServerSide();                  // reload after a server-side mutatio
 grid.isServerSideRowModel;                 // boolean
 ```
 
-Group rows carry `aria-level` / `aria-expanded` for screen readers. The grid
+Group rows carry `aria-level` / `aria-expanded` for screen readers, and
+Alt+ArrowDown / Alt+ArrowUp expand / collapse the active group row from the
+keyboard (with `serverSideRowModelModule`, which `/define` includes). The grid
 emits `apex-server-rows-loaded`. Mutually exclusive with `infiniteRowModel` and
 client `groupBy` / `pivotOn` (the server owns shaping).
+
+`refreshServerSide()`, a sort and a filter reload the top level and collapse
+every group, and keep the selected and expanded rows as the infinite row model
+does: a leaf stays selected until its group is expanded again and its block
+loads, and with `rowId` set the selection moves onto the reloaded copy.
 
 **Server-side pivot.** Add `pivotCols` to pivot on the server: the grid passes
 `pivotCols` + `pivotMode` to `getRows`, and the server returns the generated
@@ -1035,7 +1153,9 @@ pointed at. A new row object at a formula's old position (an immutable copy, a
 reload without `rowId`) keeps the formula only while it still holds the value the
 formula computed there, so a reload never writes a result over a literal that
 differs from it. A literal that happens to equal that result takes the formula.
-Set a `rowId` to keep formulas through any reload.
+Set a `rowId` to keep formulas through any reload. A formula on a row `rowId`
+gives no id for (an unsaved draft) stays with that row as it would without
+`rowId`, and is saved in state by data index.
 
 `getState` saves the formulas of `allowFormula` columns (by `rowId` when one is
 in effect, with the data index it was saved at as `origin`). `setState` skips an

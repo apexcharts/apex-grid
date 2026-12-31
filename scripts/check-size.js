@@ -80,13 +80,31 @@ import { build } from 'esbuild';
  * shipped commons: moving it from 0.11 to 0.13 took the index entry about
  * 130 bytes past its old budget, and the notice code about 1100 more (from
  * 172633). The new budgets leave 245, 236 and 268.
+ *
+ * Core define (lit external), core define (lit bundled), enterprise define
+ * entry and enterprise index entry were re-baselined at 87746, 103242, 165963
+ * and 189228 bytes (2026-12-29, from 79886, 95727, 150788 and 173853) for the
+ * fixes to the 19 high findings of the interaction and viewport audit. In
+ * core, about 22.8 KB minified: rows copied from an earlier fetch resolving
+ * to the records on screen through `rowId` for the selection and the expanded
+ * rows (held-records, 5.5 KB), the scaled body that reaches rows past the
+ * browser's height limit (3.3 KB), touch press and long-press handling
+ * (2.2 KB), select editors placed where they can be seen on the last rows
+ * (1.9 KB), the active-cell reporting and expand keys of the navigation
+ * controller (1.75 KB), and the selection and expansion carries (2.8 KB). In
+ * enterprise, about 21 KB minified on top: the top-layer layers of the
+ * context menu, the chart popovers and the panels of a grid in a dialog
+ * (chart-panel and overlay-host, 11.2 KB), range selection following the
+ * keyboard and touch (3.3 KB), master-detail and the rows kept across a row
+ * model reset (2.4 KB). About 7.9 KB gzip in core and 15.2 KB in the
+ * enterprise entries. The new budgets leave 2754, 3258, 5037 and 5772.
  */
 const BUDGETS = {
-  'core define (lit external)': 80_000,
-  'core define (lit bundled)': 96_000,
-  'enterprise define entry': 151_000,
+  'core define (lit external)': 90_500,
+  'core define (lit bundled)': 106_500,
+  'enterprise define entry': 171_000,
   'enterprise lazy chunks': 20_000,
-  'enterprise index entry': 174_000,
+  'enterprise index entry': 195_000,
   'core ignite-ui add-on': 3_500,
 };
 

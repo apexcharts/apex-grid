@@ -278,10 +278,16 @@ export class GroupingController<T extends object>
       content: this.#renderHeader(meta, expanded),
       level: meta.depth + 1,
       expanded,
+      setExpanded: (value) => this.setGroupExpanded(meta.key, value),
       exportParts: GROUP_ROW_PARTS,
     };
   }
 
+  /**
+   * The group header. Its chevron is out of the tab order (one stop per
+   * group would make Tab walk every group): the focused header row expands
+   * and collapses with Enter, Space and the arrow keys (`setExpanded`).
+   */
   #renderHeader(meta: GroupRowMeta<T>, expanded: boolean) {
     const indent = 8 + meta.depth * 16;
     return html`<div
@@ -291,6 +297,7 @@ export class GroupingController<T extends object>
       <button
         part="group-toggle"
         type="button"
+        tabindex="-1"
         aria-label=${
           expanded
             ? this.host.localize('grouping.collapseGroup')

@@ -1,8 +1,9 @@
-import { expect, html } from '@open-wc/testing';
+import { expect, html, nextFrame } from '@open-wc/testing';
 import type { ApexGrid } from '../src/components/grid.js';
 import { buildCSV, defaultExportFormat, resolveExportValue } from '../src/internal/export.js';
 import type { ColumnConfiguration, GridEditingConfiguration } from '../src/internal/types.js';
 import GridTestFixture from './utils/grid-fixture.js';
+import { settle } from './utils/settle.js';
 import data, { type TestData } from './utils/test-data.js';
 
 class SelectFixture<T extends TestData> extends GridTestFixture<T> {
@@ -255,6 +256,188 @@ describe('Column type: select', () => {
 
       expect(TDD.grid.editingCell).to.not.be.null;
     });
+  });
+});
+
+// The listbox sits inside the grid's scrollport, which cannot scroll past its
+// last row, so it has to open where it can be seen.
+interface Ticket {
+  id: number;
+  priority: string;
+}
+
+const TICKETS: Ticket[] = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, priority: 'Low' }));
+
+class TicketFixture extends GridTestFixture<Ticket> {
+  public override updateConfig() {
+    this.columnConfig = [
+      { key: 'id', type: 'number' },
+      {
+        key: 'priority',
+        type: 'select',
+        editable: true,
+        options: ['Low', 'Medium', 'High', 'Critical'],
+      },
+    ] as ColumnConfiguration<Ticket>[];
+  }
+
+  public override async setUp() {
+    this.data = TICKETS.map((row) => ({ ...row }));
+    await super.setUp();
+  }
+
+  public override setupTemplate() {
+    return html`<apex-grid
+      style="height: 240px"
+      .data=${this.data}
+      .columns=${this.columnConfig}
+      .editing=${{ enabled: true, mode: 'cell', trigger: 'doubleClick' }}
+    ></apex-grid>`;
+  }
+
+  public cell(index: number) {
+    return this.grid.rows
+      .find((row) => row.index === index)!
+      .cells.find((cell) => cell.column.key === 'priority')!;
+  }
+
+  public popover(index: number): HTMLElement {
+    return this.cell(index).shadowRoot!.querySelector<HTMLElement>('[part~="select-popover"]')!;
+  }
+
+  /** The part of the grid's scrollport no sticky chrome covers. */
+  public visible(): { top: number; bottom: number } {
+    const box = this.grid.getBoundingClientRect();
+    const header = this.headerRow.getBoundingClientRect();
+    return { top: header.bottom, bottom: box.top + this.grid.clientTop + this.grid.clientHeight };
+  }
+
+  public async scrollToEnd() {
+    this.grid.scrollTop = this.grid.scrollHeight;
+    await settle(this.grid);
+  }
+
+  public async open(index: number) {
+    await this.grid.editCell(index, 'priority');
+    await this.waitForUpdate();
+    return this.popover(index);
+  }
+}
+
+const tickets = new TicketFixture(TICKETS);
+
+describe('Column type: select listbox placement', () => {
+  beforeEach(async () => await tickets.setUp());
+  afterEach(() => tickets.tearDown());
+
+  /** Asserts every option of `popover` is inside the visible scrollport. */
+  function expectAllVisible(popover: HTMLElement) {
+    const { top, bottom } = tickets.visible();
+    const options = Array.from(popover.querySelectorAll<HTMLElement>('[part~="select-option"]'));
+    expect(options).to.have.length(4);
+    const box = popover.getBoundingClientRect();
+    expect(box.top, 'listbox top').to.be.at.least(top - 0.5);
+    expect(box.bottom, 'listbox bottom').to.be.at.most(bottom + 0.5);
+    for (const option of options) {
+      const rect = option.getBoundingClientRect();
+      const shown = Math.min(rect.bottom, bottom, box.bottom) - Math.max(rect.top, top, box.top);
+      expect(shown, option.textContent!.trim()).to.be.greaterThan(0);
+    }
+  }
+
+  it('opens below a row with room under it', async () => {
+    const popover = await tickets.open(0);
+    expect(popover.hasAttribute('data-placement')).to.be.false;
+    expect(popover.getBoundingClientRect().top).to.be.at.least(
+      tickets.cell(0).getBoundingClientRect().bottom
+    );
+    expectAllVisible(popover);
+  });
+
+  it('opens above the last row of a grid scrolled to the end', async () => {
+    await tickets.scrollToEnd();
+    const last = TICKETS.length - 1;
+    const popover = await tickets.open(last);
+    expect(popover.getAttribute('data-placement')).to.equal('top');
+    expect(popover.getBoundingClientRect().bottom).to.be.at.most(
+      tickets.cell(last).getBoundingClientRect().top
+    );
+    expectAllVisible(popover);
+    expect(popover.style.maxBlockSize, 'it fits, so no cap').to.equal('');
+  });
+
+  it('the option clicked on the last row commits', async () => {
+    await tickets.scrollToEnd();
+    const last = TICKETS.length - 1;
+    const popover = await tickets.open(last);
+    const critical = popover.querySelectorAll<HTMLElement>('[part~="select-option"]')[3];
+    const rect = critical.getBoundingClientRect();
+    const hit = tickets
+      .cell(last)
+      .shadowRoot!.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    expect(hit, 'the option is on top').to.equal(critical);
+    critical.click();
+    await tickets.waitForUpdate();
+    expect(tickets.grid.data[last].priority).to.equal('Critical');
+  });
+
+  it('caps its height to the room it has, scrolling its options', async () => {
+    tickets.grid.style.height = '150px';
+    await settle(tickets.grid);
+    const popover = await tickets.open(0);
+    const { top, bottom } = tickets.visible();
+    const box = popover.getBoundingClientRect();
+    expect(popover.style.maxBlockSize).to.not.equal('');
+    expect(box.top).to.be.at.least(top - 0.5);
+    expect(box.bottom).to.be.at.most(bottom + 0.5);
+    expect(popover.scrollHeight, 'its options scroll').to.be.greaterThan(popover.clientHeight);
+  });
+
+  it('is never capped below one option in a cramped grid', async () => {
+    tickets.grid.style.height = `${tickets.headerRow.getBoundingClientRect().height + 10}px`;
+    await settle(tickets.grid);
+    const popover = await tickets.open(0);
+    const option = popover.querySelector<HTMLElement>('[part~="select-option"]')!;
+    expect(Number.parseFloat(popover.style.maxBlockSize)).to.equal(option.offsetHeight);
+  });
+
+  it('a cramped listbox with no options caps to nothing', async () => {
+    tickets.grid.style.height = `${tickets.headerRow.getBoundingClientRect().height + 10}px`;
+    await tickets.updateColumns({ key: 'priority', type: 'select', editable: true, options: [] });
+    const popover = await tickets.open(0);
+    expect(popover.style.maxBlockSize).to.equal('0px');
+  });
+
+  it('moves above once the grid scrolls its row to the bottom', async () => {
+    // Row 10 at the top of the view, then scrolled down to its bottom edge.
+    const cellTop = () => tickets.cell(10).getBoundingClientRect().top;
+    tickets.grid.scrollTop = cellTop() - tickets.visible().top;
+    await settle(tickets.grid);
+    const popover = await tickets.open(10);
+    expect(popover.hasAttribute('data-placement')).to.be.false;
+    // A re-render of the editing cell keeps it tracked.
+    tickets.cell(10).requestUpdate();
+    await tickets.waitForUpdate();
+    const cell = tickets.cell(10);
+    tickets.grid.scrollTop -= tickets.visible().bottom - cell.getBoundingClientRect().bottom;
+    await nextFrame();
+    await nextFrame();
+    expect(tickets.popover(10), 'the same listbox').to.equal(popover);
+    expect(popover.getAttribute('data-placement')).to.equal('top');
+    expectAllVisible(popover);
+  });
+
+  it('stops following scrolls once the editor closes', async () => {
+    const popover = await tickets.open(1);
+    tickets.grid.cancelEdit();
+    await tickets.waitForUpdate();
+    expect(popover.isConnected).to.be.false;
+    const placement = popover.getAttribute('data-placement');
+    tickets.grid.scrollTop += 60;
+    window.dispatchEvent(new Event('resize'));
+    await nextFrame();
+    await nextFrame();
+    expect(popover.getAttribute('data-placement')).to.equal(placement);
   });
 });
 

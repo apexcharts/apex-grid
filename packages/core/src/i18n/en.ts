@@ -101,6 +101,9 @@ export const EN_LOCALE = {
 
   // Editors
   'editor.rating': 'Rating',
+  // Shown when a number or currency editor holds text it cannot read as a
+  // number ("1,200" or "$5" in Firefox); the editor stays open.
+  'editor.invalidNumber': 'Enter a valid number',
 
   // Built-in validators (`required`, `min`, `max`, `pattern`)
   'validation.required': 'This field is required',
@@ -220,6 +223,7 @@ export const EN_LOCALE = {
   'chart.emptyTitle': 'Nothing to chart yet',
   'chart.emptyRange': 'Select a range of cells, or',
   'chart.emptyView': 'group or pivot the grid',
+  'chart.truncated': 'Showing the first {shown} of {total} categories',
   'chart.swapAxes': 'Swap axes (horizontal)',
   'chart.swapAxesHint': 'Swap the X and Y axes (horizontal bars)',
   'chart.data': 'Data',

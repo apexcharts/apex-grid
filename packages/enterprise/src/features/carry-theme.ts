@@ -1,5 +1,5 @@
 import { onDesignSystemRegistered } from 'apex-grid/internal';
-import type { ReactiveController, ReactiveControllerHost } from 'lit';
+import { css, type ReactiveController, type ReactiveControllerHost } from 'lit';
 
 /**
  * Theme hand-off for the overlays the enterprise grid mounts on `document.body`
@@ -72,21 +72,72 @@ const OVERLAY = [
 ] as const;
 
 /**
+ * The colour scheme a companion's native controls follow: unset (light) unless
+ * the carried popup colours are dark.
+ */
+const SCHEME = '--_ag-overlay-scheme';
+
+/**
+ * The form-control rules the five companions share. Each paints a light
+ * surface of its own, so its native controls must follow the light scheme
+ * too: on a page that declares `color-scheme: light dark` and is viewed in
+ * dark mode they would otherwise take the dark scheme's white text over the
+ * white popup. The scheme is set on the controls as well as the host, since a
+ * page rule on the host would beat `:host`. With no popup token carried the
+ * controls keep the browser's own (light) colours.
+ */
+export const overlayControlStyles = css`
+  :host,
+  :where(button, input, select, textarea) {
+    color-scheme: var(--_ag-overlay-scheme, light);
+  }
+  :where(button, input, select, textarea) {
+    color: var(--_ag-overlay-text, revert);
+  }
+  :where(input:not([type='checkbox'], [type='radio']), select, textarea) {
+    background-color: var(--_ag-overlay, revert);
+  }
+`;
+
+/**
+ * Whether a computed colour (`rgb()`, `rgba()` or `color(srgb ...)`) is light:
+ * its luminance is past the point where it contrasts more with black than
+ * with white. A colour in another space counts as dark.
+ */
+function isLight(color: string): boolean {
+  const match = /^(rgba?\(|color\(srgb )([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/.exec(color);
+  if (!match) return false;
+  const scale = match[1] === 'color(srgb ' ? 1 : 255;
+  const [r, g, b] = match.slice(2, 5).map((value) => {
+    const c = Number(value) / scale;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179;
+}
+
+/**
  * Copy the bound grid's popup tokens onto a companion element mounted beside
  * the grid (filter builder, set filter, AI panel, tool panel, status bar).
  * What was carried before is dropped first, so a grid whose popup tokens go
  * unset again (a theme change) gives the companion back its own colours.
+ * Light carried text means the popup is dark, so its native controls
+ * (checkboxes, scrollbars, field chrome) take the dark scheme.
  *
  * @param grid The grid the companion is bound to.
  * @param el The companion element.
  */
 export function carryOverlayTheme(grid: unknown, el: HTMLElement): void {
   for (const name of OVERLAY) el.style.removeProperty(`--_ag-${name}`);
+  el.style.removeProperty(SCHEME);
   if (!(grid instanceof Element) || typeof getComputedStyle !== 'function') return;
   const computed = getComputedStyle(grid);
   for (const name of OVERLAY) {
     const value = computed.getPropertyValue(`--_ag-${name}`).trim();
     if (value) el.style.setProperty(`--_ag-${name}`, value);
+  }
+  // Every companion host paints `color: var(--_ag-overlay-text, ...)`.
+  if (el.style.getPropertyValue('--_ag-overlay-text') && isLight(getComputedStyle(el).color)) {
+    el.style.setProperty(SCHEME, 'dark');
   }
 }
 
