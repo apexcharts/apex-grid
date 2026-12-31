@@ -404,6 +404,7 @@ describe('Render path: feature module seam', () => {
       ></apex-grid-render-path-seam>`
     );
     await settle(seam);
+    await rowsReady(seam);
     expect(stateOf(seam).hasCellDecorators).to.be.true;
     const decorator = stateOf(seam).module<Decorator>('decorate-stub')!;
     expect(decorator.calls).to.be.greaterThan(0);
@@ -426,6 +427,7 @@ describe('Render path: feature module seam', () => {
         html`<apex-grid .data=${data} .columns=${columns}></apex-grid>`
       );
       await settle(plain);
+      await rowsReady(plain);
       expect(stateOf(plain).hasCellDecorators).to.be.false;
       expect(plain.rows.length).to.be.greaterThan(0);
       expect(calls, 'the community grid asks the decoration seam').to.equal(0);
