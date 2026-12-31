@@ -1,5 +1,11 @@
 import type { ReactiveController } from 'lit';
-import { carriedSet, type HeldRecords, sameRows } from '../internal/held-records.js';
+import {
+  carriedSet,
+  type HeldRecords,
+  sameRows,
+  unheld,
+  withoutPending,
+} from '../internal/held-records.js';
 import type { GridHost, SelectionMode } from '../internal/types.js';
 import type { StateController } from './state.js';
 
@@ -51,6 +57,12 @@ export class SelectionController<T extends object> implements ReactiveController
   /** Rows a data replace took out of the selection, not yet reported. */
   #dropped: T[] = [];
 
+  /** The data array {@link #dropped} was carried onto. */
+  #droppedFrom: unknown;
+
+  /** Whether the grid held any record when the selection was last carried. */
+  #hadData = false;
+
   /** The data array the selection was last carried onto. */
   #carried: unknown;
 
@@ -88,11 +100,20 @@ export class SelectionController<T extends object> implements ReactiveController
    * silent. An empty
    * selection reads no record: a Shift anchor left from it is matched when a
    * range starts from it (see {@link rangeToggle}).
+   *
+   * A row can only leave records that held it: while the grid holds no
+   * record, before this change and after it ({@link HeldRecords.holdsAny}:
+   * no data yet, or only a row model's loading placeholders), the selection
+   * and its anchor stay as they are, so rows named in advance (a saved value
+   * assigned before the first fetch, even before the grid's first update)
+   * wait for the records and are matched against them like any other.
    */
   public resetForDataChange(match: (rows: T[]) => Array<T | undefined>): void {
     this.#carried = this.host.data;
     if (this.#lastReplace?.data !== this.host.data) this.#lastReplace = null;
-    if (this.selected.size === 0) return;
+    const hadData = this.#hadData;
+    this.#hadData = this.#held?.holdsAny() ?? this.host.data.length > 0;
+    if (this.selected.size === 0 || (!hadData && !this.#hadData)) return;
     const anchor = this.anchor;
     // The usual data change keeps every selected object: one pass over the
     // records, tested against the selection itself, settles it without
@@ -121,6 +142,7 @@ export class SelectionController<T extends object> implements ReactiveController
     for (let i = 0; i < rows.length; i++) {
       if (matched[i] === undefined && !pending?.has(rows[i])) this.#dropped.push(rows[i]);
     }
+    this.#droppedFrom = this.host.data;
     this.selected = next;
     this.#lastReplace = null;
     this.#changes++;
@@ -235,12 +257,16 @@ export class SelectionController<T extends object> implements ReactiveController
 
   /**
    * Whether some — but not all — rows in the current view are selected.
-   * Used to render the header checkbox in its indeterminate state.
+   * Used to render the header checkbox in its indeterminate state. `false`
+   * while the view covers no record (no data yet, an empty answer, or a
+   * filter that hides every row) or the grid holds none yet, as rows named
+   * in advance wait for the records rather than stand for rows on screen.
    */
   public someSelected(): boolean {
-    if (this.selected.size === 0) return false;
-    if (this.allSelected()) return false;
-    return true;
+    if (this.selected.size === 0 || !this.#holdsRecords()) return false;
+    const records = this.#records();
+    for (const row of records) if (!this.selected.has(row)) return true;
+    return false;
   }
 
   /**
@@ -339,12 +365,16 @@ export class SelectionController<T extends object> implements ReactiveController
   /**
    * Selects every selectable record the current view
    * ({@link ApexGrid.dataView}) covers, including the leaves of collapsed
-   * groups. No-op in `'single'` mode.
+   * groups. No-op in `'single'` mode, and while the view covers no record
+   * or the grid holds none yet, so it cannot clear rows named in advance
+   * that wait for the records, or rows a filter hides.
    */
   public async selectAll(): Promise<boolean> {
-    if (!this.enabled || this.mode === 'single') return false;
+    if (!this.enabled || this.mode === 'single' || !this.#holdsRecords()) return false;
+    const records = this.#records();
+    if (records.length === 0) return false;
     // Every row here is a record the view shows, so none is a stale copy.
-    return this.#commit(new Set(this.#records()), true);
+    return this.#commit(new Set(records), true);
   }
 
   /**
@@ -371,9 +401,12 @@ export class SelectionController<T extends object> implements ReactiveController
    * every render, and with the selection already on the records it names, a
    * new resolver could only name them again. With an `isRowSelectable`
    * predicate every assignment is checked, since the predicate may have come
-   * to answer differently.
+   * to answer differently. A row a data replace dropped (or, with `rowId`,
+   * an older copy with its id) assigned again before {@link hostUpdated}
+   * reports it stays out unless a `data` array assigned since holds it, as
+   * in {@link ExpansionController.replaceExpansion}.
    */
-  public async replaceSelection(rows: ReadonlyArray<T>): Promise<boolean> {
+  public async replaceSelection(assigned: ReadonlyArray<T>): Promise<boolean> {
     if (!this.enabled) return false;
     const config = this.host.selection;
     const last = this.#lastReplace;
@@ -381,16 +414,16 @@ export class SelectionController<T extends object> implements ReactiveController
       last?.data === this.host.data &&
       last.config === config &&
       last.selected === this.selected &&
-      sameRows(last.rows, rows)
+      sameRows(last.rows, assigned)
     ) {
       return true;
     }
     // Copied before the commit, as a listener may change the array in place.
-    const given = rows.slice();
-    const resolved = this.#resolve(rows);
+    const given = assigned.slice();
+    const resolved = this.#resolve(assigned);
     // Every row a held record by identity: none is a copy to drop.
-    const held = resolved === rows && (this.#held?.provenHeld(rows) ?? false);
-    const records = this.selectable(resolved);
+    const held = resolved === assigned && (this.#held?.provenHeld(assigned) ?? false);
+    const records = this.selectable(this.#unreported(resolved));
     const next = new Set(this.mode === 'single' ? records.slice(0, 1) : records);
     const changes = this.#changes;
     const took = this.#commit(next, held);
@@ -411,6 +444,24 @@ export class SelectionController<T extends object> implements ReactiveController
   /** The records the grid holds; absent only while the grid is constructing. */
   get #held(): HeldRecords<T> | undefined {
     return (this.host as unknown as { heldRecords?: HeldRecords<T> }).heldRecords;
+  }
+
+  /** Whether the grid holds any record yet (see {@link HeldRecords.holdsAny}). */
+  #holdsRecords(): boolean {
+    return this.#held?.holdsAny() ?? this.host.data.length > 0;
+  }
+
+  /**
+   * Resolved `rows` without the rows a data replace dropped that are not
+   * reported yet (see {@link withoutPending}). Once `data` was replaced
+   * again, only the ones it does not hold stay out (see {@link unheld}).
+   */
+  #unreported(rows: ReadonlyArray<T>): ReadonlyArray<T> {
+    const held = this.#held;
+    const pending = unheld(this.#dropped, this.#droppedFrom, this.host.data, held);
+    return withoutPending(rows, pending, this.host.rowId, this.selected, (list) =>
+      held ? held.match(list) : []
+    );
   }
 
   /**

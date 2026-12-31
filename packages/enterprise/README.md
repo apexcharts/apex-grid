@@ -863,6 +863,34 @@ reloaded copies; without it a reloaded row is a different row, and the old
 object stays in `selectedRows` with nothing ticked on screen. Row pins, the
 manual row order and undo history do not carry over a reload.
 
+A saved `selectedRows` or `expandedRows` value assigned before the model's
+first block loads (rows restored from storage at startup, with `rowId` set)
+waits the same way: each row stays selected or expanded until the block that
+has its id loads, however far down it is. A row whose id never comes back stays
+until the model is replaced, or, once the model is switched off, until the next
+`data` replace. While the grid shows no row (the server answered with none),
+the header checkbox stays clear and Select all does nothing. Over a grid that
+shows rows, a value assigned with the switch to the model leaves with those
+rows instead, so empty the grid first: set `data` to `[]`, await
+`grid.updateComplete`, then assign the saved value and the row model together.
+
+Only that first load waits. A value assigned later (a saved view applied after
+startup, say) is matched against the loaded rows when it is assigned and again
+at the next block load or reload: a row they do not have then leaves and is
+reported by `rowSelected` or `rowExpanded`. Assign it once the reload has
+loaded rows, since while a reload is still loading a row can leave before the
+reload brings it back. `apex-rows-loaded` also fires when the reload starts, so
+check the data in the listener:
+
+```ts
+grid.addEventListener('apex-rows-loaded', function apply() {
+  if (!grid.data.some((row) => !grid.isRowLoading(row))) return; // still loading
+  grid.removeEventListener('apex-rows-loaded', apply);
+  grid.selectedRows = saved.selectedRows;
+});
+grid.sortExpressions = saved.sort;
+```
+
 **Failed requests.** When `getRows` rejects, the grid fires
 `apex-rows-load-failed` (`detail: { startRow, endRow, error, retrying }`) and
 retries the block: by default up to 2 more times, after 1000 ms and then
@@ -918,7 +946,10 @@ client `groupBy` / `pivotOn` (the server owns shaping).
 `refreshServerSide()`, a sort and a filter reload the top level and collapse
 every group, and keep the selected and expanded rows as the infinite row model
 does: a leaf stays selected until its group is expanded again and its block
-loads, and with `rowId` set the selection moves onto the reloaded copy.
+loads, and with `rowId` set the selection moves onto the reloaded copy. A saved
+value assigned before the model's first block loads waits the same way, and one
+assigned later follows the same rules (with the same check on
+`apex-server-rows-loaded`).
 
 **Server-side pivot.** Add `pivotCols` to pivot on the server: the grid passes
 `pivotCols` + `pivotMode` to `getRows`, and the server returns the generated

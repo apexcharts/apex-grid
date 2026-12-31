@@ -201,8 +201,8 @@ describe('Row expansion (master-detail)', () => {
       fx.grid.rowId = (row) => row.id;
       await fx.grid.expandRow(fx.records[0]);
       await fx.grid.expandRow(fx.records[3]);
-      let events = 0;
-      fx.grid.addEventListener('rowExpanded', () => events++);
+      const events: Array<{ added: TestData[]; removed: TestData[]; expanded: TestData[] }> = [];
+      fx.grid.addEventListener('rowExpanded', (event) => events.push(event.detail));
       const next = fx.records.map((row) => ({ ...row })).filter((row) => row.id !== 4);
 
       fx.grid.data = next;
@@ -212,17 +212,28 @@ describe('Row expansion (master-detail)', () => {
       expect(fx.grid.expandedRows[0]).to.equal(next[0]);
       expect(fx.detailPanelFor(0)).to.not.be.null;
       expect(fx.grid.getState().expansion).to.deep.equal([{ id: 1 }]);
-      expect(events, 'no events').to.equal(0);
+      // The row carried onto its copy is no change; the row that left is
+      // reported once, as the row it was.
+      expect(events, 'one report, of the row that left').to.have.length(1);
+      expect(events[0].added).to.deep.equal([]);
+      expect(events[0].removed).to.have.length(1);
+      expect(events[0].removed[0]).to.equal(fx.records[3]);
+      expect(events[0].expanded).to.deep.equal([next[0]]);
     });
 
     it('a refresh with copies collapses the rows when rowId is unset', async () => {
       await fx.grid.expandRow(fx.records[0]);
+      const events: Array<{ added: TestData[]; removed: TestData[] }> = [];
+      fx.grid.addEventListener('rowExpanded', (event) => events.push(event.detail));
 
       fx.grid.data = fx.records.map((row) => ({ ...row }));
       await fx.waitForUpdate();
 
       expect(fx.grid.expandedRows).to.deep.equal([]);
       expect(fx.detailPanelFor(0)).to.be.null;
+      expect(events).to.have.length(1);
+      expect(events[0].added).to.deep.equal([]);
+      expect(events[0].removed[0]).to.equal(fx.records[0]);
     });
   });
 });

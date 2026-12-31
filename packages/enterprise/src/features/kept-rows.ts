@@ -29,6 +29,12 @@ export interface KeptRecords<T> extends Iterable<T> {
  */
 export class KeptRows<T extends object> implements KeptRecords<T> {
   #rows = new Set<T>();
+  /**
+   * The kept rows named before the model's first block that never came
+   * from it (see {@link wait}): copies of saved rows, which the selection
+   * and the expansion may each hold a copy of for one record.
+   */
+  #named = new Set<T>();
   /** The kept rows by id under {@link #indexedFor}, built at the first block that needs it. */
   #byId: Map<string | number, T[]> | null = null;
   #indexedFor: RowId<T> | undefined;
@@ -41,30 +47,62 @@ export class KeptRows<T extends object> implements KeptRecords<T> {
   /** Keeps `rows` (the selected and expanded rows at a reset) in place of any kept before. */
   public keep(rows: Iterable<T>): void {
     this.#rows = new Set(rows);
+    this.#named = new Set([...this.#named].filter((row) => this.#rows.has(row)));
+    this.#byId = null;
+  }
+
+  /**
+   * Keeps `rows`, every row named when the model's first block arrives, in
+   * place of any kept before. The ones not kept already never came from the
+   * model, so a loaded row with their id releases all of them (see
+   * {@link loaded}).
+   */
+  public wait(rows: Iterable<T>): void {
+    const next = new Set(rows);
+    const named = new Set<T>();
+    for (const row of next) if (!this.#rows.has(row) || this.#named.has(row)) named.add(row);
+    this.#rows = next;
+    this.#named = named;
     this.#byId = null;
   }
 
   /**
    * Releases each kept row that `rows`, a block just loaded, brings back: the
-   * same object, or with `rowId` a row with its id, one kept row per loaded
-   * row as the carry matches them. Costs nothing while no row is kept, and
-   * reads the ids of the block's rows only.
+   * same object, or with `rowId` a row with its id. Rows that came from the
+   * model go one kept row per loaded row, as the carry matches them (two
+   * records may share an id); rows named before the first block go all at
+   * once, as each is a copy of the record the loaded row is. Costs nothing
+   * while no row is kept, and reads the ids of the block's rows only.
    */
   public loaded(rows: ReadonlyArray<T>, rowId: RowId<T> | undefined): void {
     if (this.#rows.size === 0) return;
     const fresh: T[] = [];
-    for (const row of rows) if (!this.#rows.delete(row)) fresh.push(row);
+    for (const row of rows) {
+      if (this.#rows.delete(row)) this.#named.delete(row);
+      else fresh.push(row);
+    }
     if (!rowId || fresh.length === 0 || this.#rows.size === 0) return;
     const byId = this.#index(rowId);
     for (const row of fresh) {
       const id = readRowId(rowId, row);
-      const group = id === undefined ? undefined : byId.get(id);
+      if (id === undefined) continue;
+      const group = byId.get(id);
       if (!group) continue;
-      // Rows released by identity since the index was built are gone already.
-      let kept = group.shift();
-      while (kept !== undefined && !this.#rows.has(kept)) kept = group.shift();
-      if (kept === undefined) continue;
-      this.#rows.delete(kept);
+      // Rows released since the index was built are gone already.
+      let twin = false;
+      const left: T[] = [];
+      for (const kept of group) {
+        if (!this.#rows.has(kept)) continue;
+        if (this.#named.delete(kept)) {
+          this.#rows.delete(kept);
+        } else if (!twin) {
+          this.#rows.delete(kept);
+          twin = true;
+        } else {
+          left.push(kept);
+        }
+      }
+      byId.set(id, left);
       if (this.#rows.size === 0) return;
     }
   }
@@ -101,6 +139,24 @@ export interface KeptRowsHost<T extends object> {
   readonly rowId?: RowId<T>;
   readonly selectedRows?: ReadonlyArray<T>;
   readonly expandedRows?: ReadonlyArray<T>;
+}
+
+/**
+ * Every row `host` selects or expands, each once, placeholders left out: the
+ * rows waiting for a block when the model's first one arrives. Nothing is
+ * loaded then, so each is a value named before it (a saved value assigned
+ * at startup) or a row a reset since kept, and none of them can be told
+ * apart from a row a later block brings.
+ */
+export function waitingRows<T extends object>(
+  host: KeptRowsHost<T>,
+  isPlaceholder: (row: T) => boolean
+): Set<T> {
+  const rows = new Set<T>();
+  for (const list of [host.selectedRows, host.expandedRows]) {
+    for (const row of list ?? []) if (!isPlaceholder(row)) rows.add(row);
+  }
+  return rows;
 }
 
 /**

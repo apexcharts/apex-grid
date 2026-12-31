@@ -43,7 +43,9 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
   defaults to `historyRecords()`; undo, the pins and the manual row order
   keep matching against `historyRecords()`. `apex-grid-enterprise` uses it
   to keep the selected and expanded rows of a server row model across a
-  reload.
+  reload. With it, a protected `holdsRecords()` hook: whether the grid
+  holds any record yet (by default, whether `data` has a row), which a row
+  model whose `data` is loading placeholders overrides.
 
 ### Changed
 - Grouped columns export with their group's label first. CSV export of a
@@ -53,8 +55,10 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
   groups export as before, and `includeGroupHeaders: false` restores the
   old headers.
 - `rowSelected` fires, with no `rowSelecting` before it (there is nothing to
-  cancel), when replacing `grid.data` deselects rows that left the data.
-  See the Fixed entry on selection below.
+  cancel), when replacing `grid.data` deselects rows that left the data, and
+  `rowExpanded` fires, with no `rowExpanding` before it, when it closes
+  expanded rows that left the data. See the Fixed entries on selection and
+  on a controlled `expandedRows` below.
 - Alt+ArrowDown and Alt+ArrowUp no longer move the active cell. They expand
   and collapse a row that can expand, and do nothing on one that cannot.
 - On a touch screen, dragging a reorderable header or a row in whole-row
@@ -159,7 +163,14 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
   `null` or `undefined` for a row only means that row has no id. Without
   `rowId`, a row that left is deselected and a copy counts as a new row. The
   Shift+click anchor follows its row. Rows that leave are reported once by
-  `rowSelected`, and the live region announces the new count. With `rowId`,
+  `rowSelected`, and the live region announces the new count. Rows selected
+  while the grid holds no record yet, such as a saved `selectedRows` value
+  assigned before the first fetch, stay selected until the first records
+  arrive, which carry them or drop and report them. Meanwhile, as whenever
+  the view shows no record, the header checkbox stays clear and Select all
+  does nothing; before, a filter that hid every row left the header
+  checkbox half checked, and clicking it cleared the hidden selection.
+  With `rowId`,
   assigning `selectedRows`, or calling `selectRow`, `deselectRow` or
   `toggleRowSelection`, with row objects from before a refresh acts on the
   records they stand for, so a controlled `selectedRows` (such as the React
@@ -171,6 +182,17 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
   collapsed on such a refresh, because expansion matched rows by object
   only. `expandedRows`, `expandRow`, `collapseRow` and `toggleRowExpansion`
   take row objects from before a refresh the same way selection does.
+- A controlled `expandedRows` (such as the React wrapper's prop) no longer
+  brings back a row that replacing `grid.data` removed. The row closed
+  without an event, so a value kept in step through `rowExpanded` still
+  listed it, and assigning that value again expanded a row that was not in
+  the data: it stayed in `expandedRows`, and with `rowId` its panel opened
+  again when a later refresh brought the row back. Rows that leave are now
+  reported once by `rowExpanded`, in `removed`, with no `rowExpanding`
+  before it, and the live region stays quiet as before. Rows expanded while
+  the grid holds no record yet, such as a saved `expandedRows` value
+  assigned before the first fetch, stay expanded until the first records
+  arrive, which carry them or close and report them.
 - The selection checkbox, the expansion chevron and the tree chevron are no
   longer tab stops of their own. Each rendered row added one, so Tab walked
   the rows one by one through the whole data set (the body scrolling and

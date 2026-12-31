@@ -1,6 +1,12 @@
 import type { DataPipelineConfiguration, FilterExpression, SortExpression } from 'apex-grid';
 import type { AdvancedFilterModel } from './advanced-filter.js';
-import { type KeptRecords, KeptRows, type KeptRowsHost, namedRows } from './kept-rows.js';
+import {
+  type KeptRecords,
+  KeptRows,
+  type KeptRowsHost,
+  namedRows,
+  waitingRows,
+} from './kept-rows.js';
 
 export const ROWS_LOADED_EVENT = 'apex-rows-loaded';
 
@@ -238,6 +244,8 @@ export class InfiniteRowModelManager<T extends object> {
   #virtualizer: HTMLElement | null = null;
   /** The selected and expanded rows a reset keeps until their block loads again. */
   readonly #kept = new KeptRows<T>();
+  /** Whether no block has loaded since `start()` (see `#keepWaiting`). */
+  #waiting = false;
   readonly #pipeline = passthroughPipeline<T>(() => {
     if (this.#started) this.#detectChange();
   });
@@ -254,11 +262,14 @@ export class InfiniteRowModelManager<T extends object> {
 
   /**
    * Begin server-side mode: initial fetch. The grid then installs `pipeline`.
-   * Rows selected before the model starts are not its records, so the first
-   * load keeps none of them.
+   * Rows selected over client data before the model starts are not its
+   * records, and leave with that data at the model's first write. Rows named
+   * before the model's first block (a saved value assigned at startup) wait
+   * for their block instead (see `#keepWaiting`).
    */
   public start(): void {
     this.#started = true;
+    this.#waiting = true;
     this.#lastKey = serverQueryKey(this.host);
     this.#kept.clear();
     this.#reload();
@@ -306,6 +317,15 @@ export class InfiniteRowModelManager<T extends object> {
     return this.#kept;
   }
 
+  /**
+   * Whether the model holds a record: a loaded block (an empty one too, the
+   * datasource having answered) or a kept row. Until then `data` holds only
+   * placeholders, so the selection and the expanded rows wait.
+   */
+  public holdsRecords(): boolean {
+    return this.#loaded.size > 0 || this.#kept.size > 0;
+  }
+
   /** Discard the cache and refetch from the top (e.g. after a server-side mutation). */
   public refresh(): void {
     this.reset();
@@ -319,6 +339,20 @@ export class InfiniteRowModelManager<T extends object> {
   public reset(): void {
     this.#kept.keep(namedRows(this.host, this.#kept, () => this.#loadedRows()));
     this.#reload();
+  }
+
+  /**
+   * Before the model's first block since `start()` (a failed one does not
+   * count): every row the grid selects or expands now waits for its block,
+   * kept like the rows a reset keeps (see {@link waitingRows}), so a value
+   * restored before the model loaded anything reaches rows past the first
+   * block too. A row named later, while a reset reloads, is not waited for:
+   * it never came from the model, so it leaves at that reload's first block.
+   */
+  #keepWaiting(): void {
+    if (!this.#waiting) return;
+    this.#waiting = false;
+    this.#kept.wait(waitingRows(this.host, (row) => this.isPlaceholder(row)));
   }
 
   /** Every row of the loaded blocks. */
@@ -413,6 +447,7 @@ export class InfiniteRowModelManager<T extends object> {
     // A block requested past the end before the end was known (the prefetch
     // runs one block ahead) holds nothing once a shorter block set the count.
     if (typeof rowCount !== 'number' && this.#exact && startRow >= this.#rowCount) return;
+    this.#keepWaiting();
     this.#loaded.set(block, result.rows);
     this.#kept.loaded(result.rows, this.host.rowId);
 

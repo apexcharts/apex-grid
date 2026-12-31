@@ -59,6 +59,63 @@ export function carriedSet<T>(
 }
 
 /**
+ * `rows` without the rows of `pending`, the rows a data replace dropped from
+ * a controller's set that it has not reported yet, and with `rowId` without
+ * any other row with one of their ids that is neither in `current` nor a
+ * record the grid holds: an older copy of a dropped row, which a controlled
+ * value can still hold after a carry onto copies reported nothing, but not
+ * a held record that shares an id with a dropped one. `match` (see
+ * {@link HeldRecords.match}) tells the held ones, asked once for all such
+ * rows. `rows` itself when none is left out. Call it on resolved rows, so a
+ * copy that stands for a row of `current` or a held record is already that
+ * row.
+ */
+export function withoutPending<T>(
+  rows: ReadonlyArray<T>,
+  pending: ReadonlyArray<T>,
+  rowId?: RowId<T>,
+  current?: ReadonlySet<T>,
+  match?: (rows: ReadonlyArray<T>) => ReadonlyArray<T | undefined>
+): ReadonlyArray<T> {
+  if (pending.length === 0) return rows;
+  const out = new Set(pending);
+  const ids = new Set<string | number>();
+  for (const row of pending) {
+    const id = readRowId(rowId, row);
+    if (id !== undefined) ids.add(id);
+  }
+  if (ids.size > 0) {
+    const shared = rows.filter((row) => {
+      if (out.has(row) || current?.has(row)) return false;
+      const id = readRowId(rowId, row);
+      return id !== undefined && ids.has(id);
+    });
+    const held = shared.length > 0 && match ? match(shared) : [];
+    for (let i = 0; i < shared.length; i++) if (held[i] !== shared[i]) out.add(shared[i]);
+  }
+  return rows.some((row) => out.has(row)) ? rows.filter((row) => !out.has(row)) : rows;
+}
+
+/**
+ * The rows of `pending`, rows a data replace onto `from` dropped and not yet
+ * reported, that the grid does not hold now: all of them while `data` is
+ * still `from`, else the ones the records of the `data` assigned since do
+ * not bring back by identity or, with `rowId`, by id (see
+ * {@link HeldRecords.match}). The old rows put back take theirs back; a
+ * loading state's new empty array brings back none.
+ */
+export function unheld<T extends object>(
+  pending: ReadonlyArray<T>,
+  from: unknown,
+  data: ReadonlyArray<T>,
+  held: HeldRecords<T> | undefined
+): ReadonlyArray<T> {
+  if (pending.length === 0 || data === from) return pending;
+  const back = held?.match(pending) ?? [];
+  return pending.filter((_, i) => back[i] === undefined);
+}
+
+/**
  * How many rows {@link HeldRecords.matchSet} and {@link HeldRecords.resolve}
  * look up one by one in the data, rather than in one pass over the records
  * (for `resolve`, a merge with the records first, see `#metInOrder`).
@@ -117,13 +174,25 @@ export class HeldRecords<T extends object> {
    * @param rowId - the grid's current `rowId`.
    * @param alsoHeld - rows the grid presents outside its records that a
    * reference may still name (a tree's synthesized parents).
+   * @param holds - whether the grid holds any record yet (see
+   * {@link holdsAny}); by default, whether the data has a row.
    */
   constructor(
     private readonly records: () => Iterable<T>,
     private readonly data: () => ReadonlyArray<T>,
     private readonly rowId: () => RowId<T> | undefined,
-    private readonly alsoHeld: (row: T) => boolean = () => false
+    private readonly alsoHeld: (row: T) => boolean = () => false,
+    private readonly holds: () => boolean = () => data().length > 0
   ) {}
+
+  /**
+   * Whether the grid holds any record a reference could be matched to (no
+   * data yet, or only a row model's loading placeholders, is none). A data
+   * change from holding none to holding none takes no row out.
+   */
+  public holdsAny(): boolean {
+    return this.holds();
+  }
 
   /**
    * `rows` matched onto the held records, aligned with `rows`: a row still
@@ -169,8 +238,9 @@ export class HeldRecords<T extends object> {
    * grid's own, so an app that changes its array in place and assigns a
    * copy of it still gets the pass. That relies on the controllers
    * replacing their set on every change rather than changing it in place,
-   * and takes the records a row model keeps outside the data as unchanged
-   * along with it. A record listed twice in the data counts twice, so in
+   * and holds only while the data is all the grid holds: with records a row
+   * model keeps outside the data, every change gets the pass. A record
+   * listed twice in the data counts twice, so in
    * that one case a row that left can be missed until a later change, as
    * the pass before `rowId` carried rows accepted; the grid's
    * `historyRecords` yields each record once.
@@ -493,12 +563,15 @@ export class HeldRecords<T extends object> {
   #heldOf(rows: ReadonlySet<T>, keepOthers = false): { hits: T[]; others: T[] | null } | null {
     if (rows.size === 0) return null;
     const data = this.data();
-    const before = this.#allHeld.get(rows);
-    if (before && sameRows(before, data)) return null;
     const records = this.records();
+    // Only while the data is all the grid holds: rows a row model keeps
+    // outside it can go (the model stopped) while the data looks the same.
+    const plain = records === data;
+    const before = plain ? this.#allHeld.get(rows) : undefined;
+    if (before && sameRows(before, data)) return null;
     const hits: T[] = [];
     let others: T[] | null = null;
-    if (records === data && rows.size <= FEW) {
+    if (plain && rows.size <= FEW) {
       // A few rows, and the data is all the grid holds: a native search of
       // the array per row beats testing every record against the set. The
       // hits come in the set's order, which is the order to align with.
@@ -516,7 +589,7 @@ export class HeldRecords<T extends object> {
     if (hits.length < rows.size) return { hits, others };
     // A copy, not the data array itself: the app may still change its own
     // array in place and then assign a copy of it.
-    this.#allHeld.set(rows, data.slice());
+    if (plain) this.#allHeld.set(rows, data.slice());
     return null;
   }
 

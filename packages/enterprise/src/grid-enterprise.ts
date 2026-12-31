@@ -2119,6 +2119,17 @@ export class ApexGridEnterprise<T extends object> extends ApexGrid<T> {
     return kept && kept.size > 0 ? this.#withKept(kept) : this.historyRecords();
   }
 
+  /**
+   * Under a row model that loads rows, whether it has loaded a block or
+   * keeps a row: its `data` is loading placeholders (or nothing) until the
+   * first block arrives, and those are no records, so the selection and the
+   * expanded rows named before then wait for the blocks.
+   */
+  protected override holdsRecords(): boolean {
+    const model = this.#infiniteManager ?? this.#ssrmManager;
+    return model ? model.holdsRecords() : super.holdsRecords();
+  }
+
   /** {@link historyRecords} under a row model that loads rows, then `kept`. */
   *#withKept(kept: Iterable<T>): Iterable<T> {
     yield* this.#loadedRecords();

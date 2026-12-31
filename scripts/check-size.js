@@ -82,22 +82,24 @@ import { build } from 'esbuild';
  * 172633). The new budgets leave 245, 236 and 268.
  *
  * Core define (lit external), core define (lit bundled), enterprise define
- * entry and enterprise index entry were re-baselined at 87746, 103242, 165963
- * and 189228 bytes (2026-12-29, from 79886, 95727, 150788 and 173853) for the
+ * entry and enterprise index entry were re-baselined at 88216, 103723, 166664
+ * and 189905 bytes (2026-12-31, from 79886, 95727, 150788 and 173853) for the
  * fixes to the 19 high findings of the interaction and viewport audit. In
- * core, about 22.8 KB minified: rows copied from an earlier fetch resolving
+ * core, about 24.1 KB minified: rows copied from an earlier fetch resolving
  * to the records on screen through `rowId` for the selection and the expanded
- * rows (held-records, 5.5 KB), the scaled body that reaches rows past the
+ * rows (held-records, 5.8 KB), the scaled body that reaches rows past the
  * browser's height limit (3.3 KB), touch press and long-press handling
  * (2.2 KB), select editors placed where they can be seen on the last rows
  * (1.9 KB), the active-cell reporting and expand keys of the navigation
- * controller (1.75 KB), and the selection and expansion carries (2.8 KB). In
- * enterprise, about 21 KB minified on top: the top-layer layers of the
- * context menu, the chart popovers and the panels of a grid in a dialog
- * (chart-panel and overlay-host, 11.2 KB), range selection following the
- * keyboard and touch (3.3 KB), master-detail and the rows kept across a row
- * model reset (2.4 KB). About 7.9 KB gzip in core and 15.2 KB in the
- * enterprise entries. The new budgets leave 2754, 3258, 5037 and 5772.
+ * controller (1.75 KB), and the selection and expansion carries with their
+ * reports of the rows that leave and the rows named before any data
+ * (3.7 KB). In enterprise, about 22 KB minified on top: the top-layer layers
+ * of the context menu, the chart popovers and the panels of a grid in a
+ * dialog (chart-panel and overlay-host, 11.2 KB), range selection following
+ * the keyboard and touch (3.3 KB), master-detail and the rows kept across a
+ * row model reset or waiting for its first block (3.2 KB). About 8.3 KB gzip
+ * in core and 15.8 to 16 KB in the enterprise entries. The new budgets
+ * leave 2284, 2777, 4336 and 5095.
  */
 const BUDGETS = {
   'core define (lit external)': 90_500,

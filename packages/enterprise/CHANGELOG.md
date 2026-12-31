@@ -198,10 +198,19 @@ raised when the release is prepared, once core's version is 5.3.1).
   datasource that returns new objects `selectedRows` kept the old ones, so
   no row on screen was ticked. Without `rowId` such rows still cannot be
   matched and stay in `selectedRows` as the old objects: set `rowId` when
-  the datasource returns new objects. A row put in `selectedRows` that
-  never came from the row model leaves the selection at the next reload or
-  rebuild and is reported by `rowSelected`, as in a client-side grid;
-  selected leaves of a collapsed server-side group stay selected.
+  the datasource returns new objects. A saved `selectedRows` or
+  `expandedRows` value assigned before the model's first block loads waits
+  the same way, each row until the block with its id loads, the model is
+  replaced, or, after the model is switched off, the next `data` replace
+  (over a grid that shows rows, empty `data` first: assigned with the
+  switch, the value leaves with those rows). A
+  row put in `selectedRows` after that which the loaded rows do not have
+  leaves the selection at the next block load or reload and is reported by
+  `rowSelected` (assign a saved view once the reload's rows have loaded:
+  assigned while it loads, it can lose rows the reload brings back);
+  selected leaves of a collapsed server-side group stay selected. Expanded
+  rows follow the same rules and are reported by `rowExpanded` when they
+  leave.
 - Master-detail: with `rowId` set, a refresh that hands back copies of the
   rows keeps each open detail panel open with its detail grid (rows,
   selection and sort) instead of rebuilding and refetching it, also one

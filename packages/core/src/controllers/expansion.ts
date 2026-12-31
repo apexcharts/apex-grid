@@ -1,5 +1,12 @@
 import type { ReactiveController } from 'lit';
-import { carriedSet, type HeldRecords, sameRows } from '../internal/held-records.js';
+import {
+  carriedSet,
+  type HeldRecords,
+  readRowId,
+  sameRows,
+  unheld,
+  withoutPending,
+} from '../internal/held-records.js';
 import type { GridHost } from '../internal/types.js';
 
 /**
@@ -40,9 +47,10 @@ export function retainPresent<T>(rows: Set<T>, data: ReadonlyArray<T>): Set<T> {
  * long as those operations preserve row identity (the default in-place
  * pipeline does). Replacing {@link ApexGrid.data} carries the expanded rows
  * onto the new records (the rows still present, and with `rowId` the new
- * record with the id of a row that left) and drops the rest, without
- * events. With `rowId`, every mutation takes a copy kept from an earlier
- * fetch as the row it stands for (see {@link HeldRecords.resolve}).
+ * record with the id of a row that left) and drops the rest, which
+ * {@link hostUpdated} reports once through `rowExpanded`. With `rowId`, every
+ * mutation takes a copy kept from an earlier fetch as the row it stands for
+ * (see {@link HeldRecords.resolve}).
  *
  * Mutations go through the cancellable `rowExpanding` event and emit a
  * follow-up `rowExpanded` event, mirroring the pattern used by selection
@@ -54,6 +62,18 @@ export class ExpansionController<T extends object> implements ReactiveController
 
   /** The data array the expansion set was last carried onto. */
   #carried: unknown;
+
+  /** Rows a data replace took out of the expansion set, not yet reported. */
+  #dropped: T[] = [];
+
+  /** The data array {@link #dropped} was carried onto. */
+  #droppedFrom: unknown;
+
+  /** The set that carry left, to tell the rows expanded since. */
+  #droppedInto: Set<T> | null = null;
+
+  /** Whether the grid held any record when the set was last carried. */
+  #hadData = false;
 
   /**
    * The last `expandedRows` assignment that took, and the data, config and
@@ -89,32 +109,97 @@ export class ExpansionController<T extends object> implements ReactiveController
   }
 
   /**
-   * Carries the expansion set onto a new `data` array through `carry` (see
-   * {@link HeldRecords.carry}), so a refresh that hands back copies of the
-   * records keeps their detail panels open when `rowId` is set. The set is
-   * kept as is when every expanded row is still held, which one pass over
+   * Carries the expansion set onto a new `data` array (see
+   * {@link HeldRecords.matchSet}, and `match`, {@link HeldRecords.match},
+   * while the grid is constructing), so a refresh that hands back copies of
+   * the records keeps their detail panels open when `rowId` is set. The set
+   * is kept as is when every expanded row is still held, which one pass over
    * the records settles without copying the set or reading an id; when a
-   * row left, the same pass tells which (see {@link HeldRecords.matchSet}).
+   * row left, the same pass tells which. Runs before the render, so the
+   * panels of the rows that left close on the first paint; those rows are
+   * reported by {@link hostUpdated}, each once.
+   *
+   * A row can only leave records that held it: while the grid holds no
+   * record, before this change and after it ({@link HeldRecords.holdsAny}:
+   * no data yet, or only a row model's loading placeholders), the set stays
+   * as it is, so rows named in advance (a saved value assigned before the
+   * first fetch, even before the grid's first update) wait for the records
+   * and are matched against them like any other.
    */
-  public resetForDataChange(carry: (rows: T[]) => T[]): void {
+  public resetForDataChange(match: (rows: T[]) => Array<T | undefined>): void {
     this.#carried = this.host.data;
     if (this.#lastReplace?.data !== this.host.data) this.#lastReplace = null;
-    if (this.expanded.size === 0) return;
+    const hadData = this.#hadData;
+    this.#hadData = this.#held?.holdsAny() ?? this.host.data.length > 0;
+    if (this.expanded.size === 0 || (!hadData && !this.#hadData)) return;
     const held = this.#held;
-    let next: Set<T> | null;
+    let carried: { rows: T[]; matched: Array<T | undefined> } | null;
     if (held) {
-      const carried = held.matchSet(this.expanded);
-      next = carried && carriedSet(this.expanded, carried.rows, carried.matched);
+      carried = held.matchSet(this.expanded);
     } else {
       const rows = this.expandedRows();
-      const kept = carry(rows);
-      const same = kept.length === rows.length && kept.every((row, i) => row === rows[i]);
-      next = same ? null : new Set(kept);
+      carried = { rows, matched: match(rows) };
     }
+    if (!carried) return;
+    const { rows, matched } = carried;
+    const next = carriedSet(this.expanded, rows, matched);
     if (!next) return;
+    const pending = this.#dropped.length ? new Set(this.#dropped) : null;
+    for (let i = 0; i < rows.length; i++) {
+      if (matched[i] === undefined && !pending?.has(rows[i])) this.#dropped.push(rows[i]);
+    }
+    this.#droppedFrom = this.host.data;
+    this.#droppedInto = next;
     this.expanded = next;
     this.#lastReplace = null;
     this.#changes++;
+  }
+
+  /**
+   * Reports the rows a data replace dropped (see {@link resetForDataChange})
+   * through `rowExpanded` alone, each once: they already left with their
+   * records, so there is nothing for a `rowExpanding` listener to cancel,
+   * and the live region stays quiet, as it did while these closes went
+   * unreported. A controlled `expandedRows` kept in step through the event
+   * then no longer lists them, so assigning it again cannot put them back
+   * (and an assignment before the report leaves them out, see
+   * {@link replaceExpansion}). A row expanded again since it was dropped is
+   * left out, as its own `rowExpanded` reported it, and with `rowId` so is
+   * one dropped row per row with its id expanded since, beyond those the
+   * carry left (the record a stale value assigned since was resolved onto;
+   * the set moving onto copies of its rows changes no count). Runs after
+   * the render, so the listeners (and any grid property they write) start
+   * a normal update.
+   */
+  public hostUpdated() {
+    const dropped = this.#dropped;
+    if (dropped.length === 0) return;
+    const rowId = this.host.rowId;
+    const since = new Map<string | number, number>();
+    if (rowId && this.expanded !== this.#droppedInto) {
+      const left = new Set(dropped);
+      const count = (rows: Iterable<T>, step: number) => {
+        for (const row of rows) {
+          const id = left.has(row) ? undefined : readRowId(rowId, row);
+          if (id !== undefined) since.set(id, (since.get(id) ?? 0) + step);
+        }
+      };
+      count(this.expanded, 1);
+      count(this.#droppedInto ?? [], -1);
+    }
+    const removed = dropped.filter((row) => {
+      if (this.expanded.has(row)) return false;
+      const id = since.size ? readRowId(rowId, row) : undefined;
+      const open = id === undefined ? 0 : (since.get(id) ?? 0);
+      if (open > 0) since.set(id as string | number, open - 1);
+      return open <= 0;
+    });
+    this.#dropped = [];
+    this.#droppedInto = null;
+    if (removed.length === 0) return;
+    this.host.emitEvent('rowExpanded', {
+      detail: { added: [], removed, expanded: Array.from(this.expanded) },
+    });
   }
 
   /** Whether expansion is enabled at the grid level. */
@@ -211,9 +296,14 @@ export class ExpansionController<T extends object> implements ReactiveController
    * last took is no change and reads no id, and an array changed in place
    * and assigned again still applies (see
    * {@link SelectionController.replaceSelection}); with an `isExpandable`
-   * predicate every assignment is checked.
+   * predicate every assignment is checked. A row a data replace dropped
+   * (or, with `rowId`, an older copy with its id) assigned again before
+   * {@link hostUpdated} reports it stays out, unless a `data` array assigned
+   * since holds it: that is a listener of an earlier report (the
+   * selection's, say) rendering a value the report has not reached yet,
+   * often with a new empty `data` while it loads.
    */
-  public async replaceExpansion(given: ReadonlyArray<T>): Promise<boolean> {
+  public async replaceExpansion(assigned: ReadonlyArray<T>): Promise<boolean> {
     if (!this.enabled) return false;
     const config = this.host.expansion;
     const last = this.#lastReplace;
@@ -221,15 +311,16 @@ export class ExpansionController<T extends object> implements ReactiveController
       last?.data === this.host.data &&
       last.config === config &&
       last.expanded === this.expanded &&
-      sameRows(last.rows, given)
+      sameRows(last.rows, assigned)
     ) {
       return true;
     }
     // Copied before the commit, as a listener may change the array in place.
-    const copy = given.slice();
-    const rows = this.#resolve(given);
+    const copy = assigned.slice();
+    const resolved = this.#resolve(assigned);
     // Every row a held record by identity: none is a copy to drop.
-    const held = rows === given && (this.#held?.provenHeld(given) ?? false);
+    const held = resolved === assigned && (this.#held?.provenHeld(assigned) ?? false);
+    const rows = this.#unreported(resolved);
     const predicate = config?.isExpandable;
     const next = new Set(predicate ? rows.filter((row) => predicate(row)) : rows);
     const changes = this.#changes;
@@ -246,6 +337,19 @@ export class ExpansionController<T extends object> implements ReactiveController
   /** The records the grid holds; absent only while the grid is constructing. */
   get #held(): HeldRecords<T> | undefined {
     return (this.host as unknown as { heldRecords?: HeldRecords<T> }).heldRecords;
+  }
+
+  /**
+   * Resolved `rows` without the rows a data replace dropped that are not
+   * reported yet (see {@link withoutPending}). Once `data` was replaced
+   * again, only the ones it does not hold stay out (see {@link unheld}).
+   */
+  #unreported(rows: ReadonlyArray<T>): ReadonlyArray<T> {
+    const held = this.#held;
+    const pending = unheld(this.#dropped, this.#droppedFrom, this.host.data, held);
+    return withoutPending(rows, pending, this.host.rowId, this.expanded, (list) =>
+      held ? held.match(list) : []
+    );
   }
 
   /**

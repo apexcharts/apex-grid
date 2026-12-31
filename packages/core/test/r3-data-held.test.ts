@@ -109,6 +109,44 @@ describe('Held records cost (round 3)', () => {
     });
 
     it('compares the arrays, not the records, for a copy of data it checked the same set against', () => {
+      // The records are the data array itself, as in a grid with no row
+      // model: a proxy counts each search or walk of it (indexOf or an
+      // iterator), not the index reads of comparing two arrays.
+      const walks = { count: 0 };
+      const watched = (data: Row[]): Row[] =>
+        new Proxy(data, {
+          get(target, key, receiver) {
+            if (key === 'indexOf' || key === Symbol.iterator) walks.count++;
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const source = { data: watched(rows(50)) };
+      const held = new HeldRecords<Row>(
+        () => source.data,
+        () => source.data,
+        () => undefined
+      );
+      const set = new Set([source.data[49], source.data[0]]);
+      expect(held.matchSet(set)).to.be.null;
+      const first = walks.count;
+      expect(first).to.be.above(0);
+
+      source.data = watched(source.data.slice());
+      expect(held.matchSet(set), 'a copy with the same records').to.be.null;
+      expect(walks.count).to.equal(first);
+
+      source.data = watched([...source.data.slice(1), source.data[0]]);
+      expect(held.matchSet(set), 'reordered').to.be.null;
+      expect(walks.count).to.be.above(first);
+
+      source.data = watched(source.data.slice(0, -1));
+      expect(held.matchSet(set), 'a row left').to.not.be.null;
+      expect(held.matchSet(new Set([source.data[3]])), 'another set').to.be.null;
+    });
+
+    it('walks the records again for a copy of data when a row model holds rows outside it', () => {
+      // The kept rows of a server row model can go (the model stopped) while
+      // the data looks the same, so the records are walked on every change.
       const source = { data: rows(50) };
       const { held, reads } = over(source);
       const set = new Set([source.data[49], source.data[0]]);
@@ -117,15 +155,22 @@ describe('Held records cost (round 3)', () => {
 
       source.data = source.data.slice();
       expect(held.matchSet(set), 'a copy with the same records').to.be.null;
-      expect(reads.records).to.equal(50);
-
-      source.data = [...source.data.slice(1), source.data[0]];
-      expect(held.matchSet(set), 'reordered').to.be.null;
       expect(reads.records).to.equal(100);
 
-      source.data = source.data.slice(0, -1);
-      expect(held.matchSet(set), 'a row left').to.not.be.null;
-      expect(held.matchSet(new Set([source.data[3]])), 'another set').to.be.null;
+      let kept: Row[] = [{ id: 99, name: 'kept' }];
+      const withKept = new HeldRecords<Row>(
+        function* () {
+          yield* source.data;
+          yield* kept;
+        },
+        () => source.data,
+        () => undefined
+      );
+      const keptSet = new Set([kept[0]]);
+      expect(withKept.matchSet(keptSet), 'held by the kept row').to.be.null;
+      kept = [];
+      source.data = source.data.slice();
+      expect(withKept.matchSet(keptSet)?.matched, 'the kept row went').to.deep.equal([undefined]);
     });
 
     it('checks again after the array it checked is changed in place and a copy assigned', () => {

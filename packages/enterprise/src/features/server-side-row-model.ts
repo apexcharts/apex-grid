@@ -24,7 +24,13 @@ import {
   type ServerQueryHost,
   serverQueryKey,
 } from './infinite-row-model.js';
-import { type KeptRecords, KeptRows, type KeptRowsHost, namedRows } from './kept-rows.js';
+import {
+  type KeptRecords,
+  KeptRows,
+  type KeptRowsHost,
+  namedRows,
+  waitingRows,
+} from './kept-rows.js';
 
 export const SERVER_SIDE_ROW_MODEL_MODULE_ID = 'server-side-row-model';
 
@@ -302,6 +308,8 @@ export class ServerSideRowModelManager<T extends object> {
   readonly #expanded = new Set<string>();
   /** The selected and expanded rows a reset keeps until a loaded block brings them back. */
   readonly #kept = new KeptRows<T>();
+  /** Whether no block has loaded since `start()` (see `#keepWaiting`). */
+  #waiting = false;
   /** The level + block each placeholder row stands for. */
   #slots = new WeakMap<object, SsrmSlot<T>>();
   /** Generation token; bumped on reset so stale in-flight fetches are dropped. */
@@ -326,10 +334,14 @@ export class ServerSideRowModelManager<T extends object> {
 
   /**
    * Begin server-side mode: install the group column + load the top level. The
-   * grid then installs `pipeline`. Rows selected before the model starts are
-   * not its records, so the first load keeps none of them.
+   * grid then installs `pipeline`. Rows selected over client data before the
+   * model starts are not its records, and leave with that data at the
+   * model's first write. Rows named before the model's first block (a saved
+   * value assigned at startup) wait for their block instead (see
+   * `#keepWaiting`).
    */
   public start(): void {
+    this.#waiting = true;
     this.#savedColumns = this.host.columns;
     this.#savedColumnGroups = this.host.columnGroups;
     this.host.columns = this.#buildColumns();
@@ -388,6 +400,37 @@ export class ServerSideRowModelManager<T extends object> {
    */
   public keptRecords(): KeptRecords<T> {
     return this.#kept;
+  }
+
+  /**
+   * Whether the model holds a record: a loaded block at any level (an empty
+   * one too, the server having answered) or a kept row. Until then `data`
+   * holds nothing or placeholders, so the selection and the expanded rows
+   * wait.
+   */
+  public holdsRecords(): boolean {
+    return this.#kept.size > 0 || this.#loadedAny();
+  }
+
+  /** Whether a block of any level has loaded since the last reload. */
+  #loadedAny(): boolean {
+    for (const level of this.#levels.values()) if (level.blocks.size > 0) return true;
+    return false;
+  }
+
+  /**
+   * Before the model's first block since `start()` (a failed one does not
+   * count): every row the grid selects or expands now waits for its block,
+   * kept like the rows a reset keeps (see {@link waitingRows}), so a value
+   * restored before the model loaded anything reaches leaves of groups
+   * expanded later and rows past the first block too. A row named later,
+   * while a reset reloads, is not waited for: it never came from the model,
+   * so it leaves at that reload's first block.
+   */
+  #keepWaiting(): void {
+    if (!this.#waiting) return;
+    this.#waiting = false;
+    this.#kept.wait(waitingRows(this.host, (row) => this.isPlaceholder(row)));
   }
 
   /** Discard the tree and reload from the top (e.g. after a server-side mutation). */
@@ -570,6 +613,7 @@ export class ServerSideRowModelManager<T extends object> {
       }
       return;
     }
+    this.#keepWaiting();
     level.blocks.set(block, result.rows);
     this.#kept.loaded(result.rows, this.host.rowId);
     if (typeof result.rowCount === 'number') level.total = result.rowCount;

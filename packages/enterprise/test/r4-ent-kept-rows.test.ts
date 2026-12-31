@@ -219,7 +219,7 @@ describe('A server row model reset keeps the selection and the expanded rows (ro
         shadowRoot: null,
         sortExpressions: [],
         filterExpressions: [],
-        selectedRows: [rows[0], foreign],
+        selectedRows: [rows[0]],
         expandedRows: [rows[1], rows[0]],
         addEventListener() {},
         removeEventListener() {},
@@ -230,8 +230,13 @@ describe('A server row model reset keeps the selection and the expanded rows (ro
       expect([...manager.keptRecords()]).to.deep.equal([]);
       await new Promise((resolve) => setTimeout(resolve));
       expect(host.data[0]).to.equal(rows[0]);
+      // The rows named before the first block waited for it, and it brought
+      // both back.
+      expect([...manager.keptRecords()]).to.deep.equal([]);
 
-      // The foreign row never came from the model, so the reset lets it go.
+      // Named once rows had loaded, the foreign row never came from the
+      // model, so the reset lets it go.
+      host.selectedRows = [rows[0], foreign];
       manager.reset();
       expect([...manager.keptRecords()]).to.deep.equal([rows[0], rows[1]]);
       // Reset again before the block loads: the kept rows are still named.
@@ -388,7 +393,7 @@ describe('A server row model reset keeps the selection and the expanded rows (ro
         shadowRoot: null,
         sortExpressions: [],
         filterExpressions: [],
-        selectedRows: [LEAVES[0], foreign],
+        selectedRows: [LEAVES[0]],
         localize: () => '',
         dispatchEvent: () => true,
       };
@@ -401,7 +406,11 @@ describe('A server row model reset keeps the selection and the expanded rows (ro
       expect([...manager.keptRecords()]).to.deep.equal([]);
       await new Promise((resolve) => setTimeout(resolve));
       expect([...manager.cachedRecords()]).to.deep.equal(LEAVES);
+      // Named before the first block, the row waited for it and came back.
+      expect([...manager.keptRecords()]).to.deep.equal([]);
 
+      // Named once rows had loaded, the foreign row leaves at the reset.
+      host.selectedRows = [LEAVES[0], foreign];
       manager.reset();
       expect([...manager.keptRecords()]).to.deep.equal([LEAVES[0]]);
       manager.stop();

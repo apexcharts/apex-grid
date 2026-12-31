@@ -419,7 +419,9 @@ export interface ApexRowSelectedEvent<T extends object> {
    */
   added: T[];
   /**
-   * The rows that became deselected in this change.
+   * The rows that became deselected in this change. After a `data` replace
+   * this lists the selected rows that left the data, with `added` empty and
+   * no `rowSelecting` before it.
    */
   removed: T[];
   /**
@@ -487,7 +489,11 @@ export interface ApexRowExpandingEvent<T extends object> {
 export interface ApexRowExpandedEvent<T extends object> {
   /** The rows that became expanded in this change. */
   added: T[];
-  /** The rows that became collapsed in this change. */
+  /**
+   * The rows that became collapsed in this change. After a `data` replace
+   * this lists the expanded rows that left the data, with `added` empty and
+   * no `rowExpanding` before it.
+   */
   removed: T[];
   /** The full expansion set after the change has been applied. */
   expanded: T[];
@@ -754,6 +760,11 @@ export interface ApexGridEventMap<T extends object> {
   /**
    * Emitted after a row-expansion change has been applied.
    *
+   * @remarks
+   * Also fires, after the render, when replacing `data` closes expanded
+   * rows that left it: `added` is empty, `removed` lists them, and no
+   * `rowExpanding` comes first (there is nothing to cancel).
+   *
    * @event
    */
   rowExpanded: CustomEvent<ApexRowExpandedEvent<T>>;
@@ -770,6 +781,11 @@ export interface ApexGridEventMap<T extends object> {
   rowSelecting: CustomEvent<ApexRowSelectingEvent<T>>;
   /**
    * Emitted after a row-selection change has been applied.
+   *
+   * @remarks
+   * Also fires, after the render, when replacing `data` deselects rows that
+   * left it: `added` is empty, `removed` lists them, and no `rowSelecting`
+   * comes first (there is nothing to cancel).
    *
    * @event
    */
@@ -889,9 +905,9 @@ function warnDropped(message: string): void {
  * @fires rowEditStarted - Emitted when a row enters edit mode (row mode only).
  * @fires rowEditEnded - Emitted when a row leaves edit mode (row mode only).
  * @fires rowSelecting - Cancellable. Emitted before a selection-set change is applied.
- * @fires rowSelected - Emitted after a selection-set change has been applied.
+ * @fires rowSelected - Emitted after a selection-set change has been applied, also for rows a `data` replace deselects (with no `rowSelecting` first).
  * @fires rowExpanding - Cancellable. Emitted before the row-expansion set changes (master-detail).
- * @fires rowExpanded - Emitted after a row-expansion change has been applied.
+ * @fires rowExpanded - Emitted after a row-expansion change has been applied, also for rows a `data` replace closes (with no `rowExpanding` first).
  * @fires treeRowExpanding - Cancellable. Emitted before a tree-row expansion change (tree mode).
  * @fires treeRowExpanded - Emitted after a tree-row expansion change has been applied.
  *
@@ -1461,7 +1477,9 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
 
   /**
    * Selects every selectable row in the current view ({@link dataView}).
-   * No-op in `'single'` selection mode.
+   * No-op, resolving `false`, while selection is off or in `'single'` mode,
+   * and while the view covers no selectable record (no data yet, a filter
+   * that hides every row, or an `isRowSelectable` that rejects them all).
    */
   public selectAllRows(): Promise<boolean> {
     return this.stateController.selection.selectAll();
@@ -2063,6 +2081,18 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     return this.historyRecords();
   }
 
+  /**
+   * Whether the grid holds any record yet: `data` has a row, by default. A
+   * row model whose `data` is loading placeholders until its first block
+   * arrives overrides this. A data change from holding none to holding none
+   * cannot take a row out of the selection or the expanded rows, so rows
+   * named in advance (a saved value assigned before the first fetch) wait,
+   * and the first records that arrive carry them or drop and report them.
+   */
+  protected holdsRecords(): boolean {
+    return this.data.length > 0;
+  }
+
   @watch('data')
   protected dataChanged() {
     // Shallow copy of the array — items keep reference equality with
@@ -2099,7 +2129,7 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     this.stateController?.rowReorder.resetForDataChange(carry);
     this.stateController?.rowPin.resetForDataChange(carry);
     this.stateController?.selection.resetForDataChange((rows) => selectionHeld.match(rows));
-    this.stateController?.expansion.resetForDataChange((rows) => selectionHeld.carry(rows));
+    this.stateController?.expansion.resetForDataChange((rows) => selectionHeld.match(rows));
     // Run any feature-module row transforms (e.g. enterprise grouping) so
     // injected rows appear on first paint, not only after the async pipeline.
     // Identity pass-through when no modules are registered (community grid).
@@ -2120,7 +2150,8 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
     () => this.selectionRecords(),
     () => this.data,
     () => this.rowId,
-    (row) => this.stateController.tree.holdsPlaceholder(row)
+    (row) => this.stateController.tree.holdsPlaceholder(row),
+    () => this.holdsRecords()
   );
 
   #rowRefs?: HeldRecords<T>;
@@ -2139,7 +2170,8 @@ export class ApexGrid<T extends object> extends EventEmitterBase<ApexGridEventMa
             () => this.historyRecords(),
             () => this.data,
             () => this.rowId,
-            (row) => this.stateController.tree.holdsPlaceholder(row)
+            (row) => this.stateController.tree.holdsPlaceholder(row),
+            () => this.holdsRecords()
           );
     return this.#rowRefs;
   }

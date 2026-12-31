@@ -457,7 +457,9 @@ describe('Selection identity under rowId (round 2)', () => {
       grid.expandedRows = exp;
       await settle(grid);
 
-      expect(state.events).to.deep.equal(['rowSelected + -R2,R4']);
+      // Each controller reports the rows that left once, the expansion with no
+      // rowExpanding before it.
+      expect(state.events).to.deep.equal(['rowSelected + -R2,R4', 'rowExpanded + -R2']);
       expect(state.selected()).to.deep.equal([]);
       expect(state.expanded()).to.deep.equal([]);
       expect(liveRegion(grid)).to.match(/^Selection cleared/);
@@ -484,7 +486,7 @@ describe('Selection identity under rowId (round 2)', () => {
       grid.expandedRows = exp;
       await settle(grid);
 
-      expect(state.events).to.deep.equal(['rowSelected + -R2 v2']);
+      expect(state.events).to.deep.equal(['rowSelected + -R2 v2', 'rowExpanded + -R2 v2']);
       expect(state.selected()).to.deep.equal(['R4 v3']);
       expect(state.selectedInData()).to.equal(1);
       expect(state.expanded()).to.deep.equal([]);
