@@ -6,9 +6,30 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [0.12.0] - 2026-12-31
 
-One `setLicense` call for both grids, and Shift+Arrow ranges that stay on
-body rows now that the keyboard reaches pinned rows and detail panels.
-Requires apex-grid 5.4.0 or later (`^5.4.0`).
+One `setLicense` call covers both grids. Requires apex-grid 5.4.0 or later
+(`^5.4.0`), which brings the keyboard, touch, large-data and selection
+fixes in its own changelog.
+
+- Range selection follows the keyboard, works with a finger (press and
+  hold a cell, then drag), and a touch scroll no longer replaces it.
+  Shift+Arrow ranges stay on body rows now that the keyboard reaches pinned
+  rows and detail panels.
+- A grid inside a modal `<dialog>` or a popover can use its context menu,
+  column menu, chart and Ask AI panels: they open in the top layer. The
+  chart's Format, Data and Export popovers are no longer clipped, and the
+  context menu opens at the pointer under CSS zoom.
+- Charts draw at most 500 categories by default (`maxCategories`), so
+  charting a large view no longer freezes the page.
+- The infinite and server-side row models keep the selected and expanded
+  rows across a sort, filter or refresh, and a saved selection assigned
+  before the first block waits for its rows.
+- Group headers, pivot rows, server-side group rows and master-detail rows
+  expand and collapse from the keyboard, and pivot exports name each value
+  column's pivot value.
+
+Check Changed if app CSS reaches the context menu or the chart popovers
+with a child combinator: they now sit inside a `[data-apex-overlay]`
+element.
 
 ### Added
 - Touch range selection: press and hold a cell for about a third of a second

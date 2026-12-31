@@ -6,11 +6,36 @@ and the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [5.4.0] - 2026-12-31
 
-`ApexGrid.setLicense(key)` and a one-line console notice on keyless
-production pages, Alt+ArrowDown and Alt+ArrowUp to expand and collapse
-rows, keyboard reach of pinned rows and detail panels, group labels in
-exports, and a round of keyboard, touch and focus fixes. Nothing on the
-page changes for a grid without a key.
+`ApexGrid.setLicense(key)` sets the page's ApexCharts key, and a keyless
+production page logs one console notice; nothing on the page changes for a
+grid without a key. Most of the rest comes from testing the grid in real
+browsers (Chromium, Firefox and WebKit), on phones and touch screens, and
+inside modal dialogs and transformed hosts.
+
+- Selection and expansion follow the data: replacing `grid.data` carries
+  the selected and expanded rows onto the new records (with `rowId`, onto
+  the copies a refresh hands back), reports the rows that leave through
+  `rowSelected` and `rowExpanded`, and lets a saved value assigned before
+  the first fetch wait for the data. A controlled `expandedRows` no longer
+  brings back a row a refresh removed.
+- Keyboard: pinned rows and detail panels can be reached, Alt+ArrowDown and
+  Alt+ArrowUp expand and collapse rows, and Tab leaves the grid in one step
+  instead of visiting every row's checkbox and chevron.
+- Large data: rows past the browser's height limit (about 227,000 at the
+  default row height) can be scrolled to and reached by keyboard.
+- Touch and small screens: a finger can reorder columns and rows (press and
+  hold) and resize columns, and the toolbar fits phones.
+- Placement: the filter panel, drag ghosts and select editor open where
+  they can be seen, also on the last rows and inside centred modals and
+  drawers.
+- Firefox's number editors no longer erase a cell, and exports label
+  grouped columns with their group.
+
+Check Changed for behaviour that differs: grouped-column export headers,
+`rowSelected` and `rowExpanded` firing on a data replace, Alt+Arrow keys,
+press and hold before a touch drag, and `rowId` returning `null`. While
+the view shows no row, the header checkbox now stays clear and Select all
+does nothing.
 
 ### Added
 - `ApexGrid.setLicense(key)` sets the ApexCharts license key for the page,
