@@ -74,7 +74,7 @@
   <body>
     <h2>Master / Detail <span class="badge">Enterprise</span></h2>
     <p class="subtitle">
-      Declarative master/detail: set the <code>masterDetail</code> property with the child <code>columns</code> and a <code>getDetailData(row)</code> callback, and each expanded row renders a nested grid of related rows. The grid creates, caches, and (optionally async-) populates the detail grids — no hand-written <code>detailTemplate</code>.
+      Declarative master/detail: set the <code>masterDetail</code> property with the child <code>columns</code> and a <code>getDetailData(row)</code> callback, and each expanded row renders a nested grid of related rows (<code>Alt+ArrowDown</code> / <code>Alt+ArrowUp</code> open and close the active row's detail). The grid creates, caches, and (optionally async-) populates the detail grids, with no hand-written <code>detailTemplate</code>.
     </p>
     <div class="toolbar">
       <button id="expand">Expand all</button>
@@ -120,7 +120,7 @@
       ];
       grid.data = orders;
 
-      // Declarative master/detail — the child grid is wired for you.
+      // Declarative master/detail: the child grid is wired for you.
       grid.masterDetail = {
         detailHeight: 180,
         columns: [

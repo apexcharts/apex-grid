@@ -67,7 +67,8 @@
   <body>
     <h2>Server-Side Grouping <span class="badge">Enterprise</span></h2>
     <p class="subtitle">
-      The grid asks the datasource for one group level at a time. Expanding a group lazily fetches its
+      The grid asks the datasource for one group level at a time. Expanding a group (its chevron, or
+      <code>Alt+ArrowDown</code> on its row, with <code>Alt+ArrowUp</code> to collapse) lazily fetches its
       children (<code>groupKeys</code> = the value path); the server computes the aggregates on group
       rows. Here: region &rsaquo; department &rsaquo; people, summing salary. With
       <code>blockSize</code> set, a large group's people load a window at a time as you scroll (expand

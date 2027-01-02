@@ -91,7 +91,7 @@
 
     <script type="module">
       // One row per month: distinct categories chart row-for-row, so filtering removes a bar and
-      // sorting reorders the bars — both visible proof the chart tracks the view, not a selection.
+      // sorting reorders the bars: both are visible proof the chart tracks the view, not a selection.
       const seed = () => [
         { month: 'Jan', rain: 78, pressure: 1016, temp: 4 },
         { month: 'Feb', rain: 51, pressure: 1014, temp: 5 },
@@ -141,7 +141,8 @@
         grid.data = rows; // data replace → view changes → chart redraws
       });
       document.getElementById('sort').addEventListener('click', () => {
-        grid.sort({ key: 'rain', direction: 'descending' });
+        // replace: true drops a header sort first, so Rain orders every row instead of only breaking ties.
+        grid.sort({ key: 'rain', direction: 'descending' }, { replace: true });
       });
       document.getElementById('filter').addEventListener('click', () => {
         grid.filter({

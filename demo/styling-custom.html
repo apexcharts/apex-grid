@@ -62,20 +62,30 @@
         border-color: #1e293b;
       }
       /* A bespoke teal palette built entirely from the grid's --ag-* tokens.
-         Overriding ~12 values on <apex-grid> re-skins the whole grid. */
+         Overriding a handful of values on <apex-grid> re-skins the whole grid. */
       body.light apex-grid {
         --ag-brand: #0d9488;
         --ag-brand-strong: #0f766e;
         --ag-grid-bg: #ffffff;
         --ag-surface: #ffffff;
         --ag-surface-alt: #f6faf9;
-        --ag-surface-elevated: #ecfdf5;
         --ag-row-hover: #e6f4f1;
         --ag-hairline: #d6e6e2;
         --ag-border: #eef4f2;
         --ag-text: #0f172a;
         --ag-text-body: #334155;
         --ag-text-muted: #64748b;
+
+        /* A dark header band over the light body. --ag-surface-elevated paints
+           the header (and the filter panel), and the header text tokens colour
+           what sits on it, so the body text above stays dark. Contrast against
+           the #134e4a band: labels 9.1:1, muted text 6.3:1, the sorted label,
+           active icons and focus rings 6.4:1. */
+        --ag-surface-elevated: #134e4a;
+        --ag-header-text: #f0fdfa;
+        --ag-header-text-muted: #b6d9d3;
+        --ag-header-text-active: #5eead4;
+        --ag-header-separator: rgb(255 255 255 / 18%);
       }
 
       /* Dark theme */
@@ -112,7 +122,9 @@
   <body class="light">
     <h2>Custom Theme</h2>
     <p class="subtitle">
-      Toggle between a bespoke light and dark theme, both built from the grid's <code>--ag-*</code> CSS custom properties
+      Toggle between a bespoke light and dark theme, both built from the grid's <code>--ag-*</code> CSS custom properties.
+      The light one puts a dark header band over a light body with <code>--ag-surface-elevated</code> and the
+      <code>--ag-header-text</code>, <code>--ag-header-text-muted</code> and <code>--ag-header-text-active</code> tokens.
     </p>
     <div class="panel">
       <button class="toggle-btn" id="toggleBtn">Switch to dark theme</button>

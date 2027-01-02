@@ -47,6 +47,18 @@
       button:hover {
         background: #2563eb;
       }
+      button.secondary {
+        background: #fff;
+        color: #1d4ed8;
+      }
+      button.secondary:hover {
+        background: #eff6ff;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
       .current {
         font-size: 13px;
         color: #64748b;
@@ -60,10 +72,19 @@
   <body>
     <h2>Dynamic Data Binding</h2>
     <p class="subtitle">
-      Switch between two entirely different data sources at runtime with auto-generated columns
+      Tick a few rows, then press <strong>Refresh</strong>: it assigns new objects with the same ids, and with
+      <code>rowId</code> set the same rows stay selected. <strong>Switch Data Source</strong> loads an entirely
+      different data set with auto-generated columns, which drops the selection, and <code>rowSelected</code>
+      reports the rows that left.
     </p>
-    <button id="switchBtn">Switch Data Source</button>
-    <p class="current">Showing: <strong id="dsLabel">IoT Sensors</strong></p>
+    <div class="actions">
+      <button id="switchBtn">Switch Data Source</button>
+      <button id="refreshBtn" class="secondary">Refresh (new objects)</button>
+    </div>
+    <p class="current">
+      Showing: <strong id="dsLabel">IoT Sensors</strong> · Selected: <strong id="selCount">0</strong>
+      <span id="selNote"></span>
+    </p>
     <apex-grid id="grid" auto-generate></apex-grid>
     <script type="module">
       const sensors = [
@@ -92,15 +113,56 @@
 
       const grid = document.getElementById('grid');
       const dsLabel = document.getElementById('dsLabel');
+      const selCount = document.getElementById('selCount');
+      const selNote = document.getElementById('selNote');
+      const datasets = { sensors, services };
       let current = 'sensors';
 
-      grid.data = sensors;
+      grid.selection = { enabled: true, mode: 'multiple', showCheckboxColumn: true };
+      // A stable id per record. With it, a data replace that hands back copies
+      // (a refetch) keeps the selection on the records with the same ids.
+      grid.rowId = (row) => row.id ?? row.service;
+      grid.data = datasets[current];
+
+      // True while a data replace is settling, so the status line can tell a
+      // rowSelected the replace fired from one a click fired.
+      let replacing = false;
+      const replaceData = async (rows) => {
+        replacing = true;
+        grid.data = rows;
+        await grid.updateComplete;
+        replacing = false;
+        selCount.textContent = grid.selectedRows.length;
+      };
+
+      grid.addEventListener('rowSelected', (event) => {
+        const { removed, selected } = event.detail;
+        selCount.textContent = selected.length;
+        selNote.textContent = replacing
+          ? `(rowSelected reported ${removed.length} row${removed.length === 1 ? '' : 's'} that left with the old data)`
+          : '';
+      });
 
       document.getElementById('switchBtn').addEventListener('click', () => {
         current = current === 'sensors' ? 'services' : 'sensors';
-        grid.columns = [];
-        grid.data = current === 'sensors' ? sensors : services;
         dsLabel.textContent = current === 'sensors' ? 'IoT Sensors' : 'Service Health';
+        selNote.textContent = '';
+        grid.columns = [];
+        replaceData(datasets[current]);
+      });
+
+      // New objects with the same ids and fresh readings, as a refetch returns.
+      document.getElementById('refreshBtn').addEventListener('click', async () => {
+        const jitter = (spread) => (Math.random() - 0.5) * spread;
+        const rows = datasets[current].map((row) =>
+          current === 'sensors'
+            ? { ...row, tempC: Math.round((row.tempC + jitter(1)) * 10) / 10 }
+            : { ...row, cpu: Math.min(99, Math.max(1, Math.round(row.cpu + jitter(10)))) }
+        );
+        datasets[current] = rows;
+        await replaceData(rows);
+        const kept = grid.selectedRows.length;
+        selNote.textContent = `(refreshed with new objects, ${kept} row${kept === 1 ? '' : 's'} still selected)`;
       });
     </script>
   </body>

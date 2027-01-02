@@ -48,6 +48,7 @@
     <h2>Master-Detail (Nested Apex Grid)</h2>
     <p class="subtitle">
       Row expansion renders an inner <code>&lt;apex-grid&gt;</code> in the detail panel showing each order's line items.
+      Click a chevron, or press <code>Alt+ArrowDown</code> / <code>Alt+ArrowUp</code> to open and close the focused order's detail.
     </p>
     <apex-grid id="grid"></apex-grid>
     <script type="module">
@@ -100,24 +101,6 @@
           return html`<div class="detail-wrap">${inner}</div>`;
         },
       };
-
-      // Apex Grid 2.0 flips the header chevron when ANY row is expanded.
-      // Override so it only shows expanded when ALL rows are expanded.
-      await customElements.whenDefined('apex-grid');
-      const syncHeaderChevron = () => {
-        const root = grid.shadowRoot;
-        if (!root) return;
-        const toggle  = root.querySelector('[part="expansion-header"] [part="expansion-toggle"]');
-        const chevron = root.querySelector('[part="expansion-header"] [part="expansion-chevron"]');
-        if (!toggle || !chevron) return;
-        const total = grid.data?.length ?? 0;
-        const allExpanded = total > 0 && grid.expandedRows().length === total;
-        chevron.style.transform = allExpanded ? 'rotate(90deg)' : 'rotate(0deg)';
-        toggle.setAttribute('aria-expanded', allExpanded ? 'true' : 'false');
-        toggle.setAttribute('aria-label', allExpanded ? 'Collapse all rows' : 'Expand all rows');
-      };
-      grid.addEventListener('rowExpanded', () => requestAnimationFrame(syncHeaderChevron));
-      requestAnimationFrame(syncHeaderChevron);
     </script>
   </body>
 </html>

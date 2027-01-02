@@ -68,15 +68,14 @@
     <div class="role-readout" id="readout">role=… aria-rowcount=… aria-colcount=…</div>
     <apex-grid id="grid"></apex-grid>
     <div class="kbd-table">
-      <kbd>Tab</kbd>           <span class="desc">Focus enters the grid.</span>
-      <kbd>↑ ↓ ← →</kbd>        <span class="desc">Move between cells.</span>
+      <kbd>Tab</kbd>           <span class="desc">Focus enters the grid at the header's Select all checkbox, then the active cell; Tab from the active cell leaves the grid (row checkboxes are not tab stops).</span>
+      <kbd>↑ ↓ ← →</kbd>        <span class="desc">Move between cells; ↑ ↓ also reach pinned rows and an open detail panel.</span>
       <kbd>Home / End</kbd>     <span class="desc">First / last cell in the row.</span>
-      <kbd>Ctrl+Home / Ctrl+End</kbd> <span class="desc">First / last cell of the grid.</span>
-      <kbd>Page Up / Page Down</kbd> <span class="desc">Scroll the viewport one page.</span>
+      <kbd>Ctrl+Home / Ctrl+End</kbd> <span class="desc">First / last cell of the grid (a top-pinned row counts as first, a bottom-pinned row as last).</span>
+      <kbd>Page Up / Page Down</kbd> <span class="desc">Move one page up / down.</span>
       <kbd>Space</kbd>          <span class="desc">Toggle selection of the focused row.</span>
-      <kbd>Shift+Space</kbd>    <span class="desc">Extend selection from the anchor.</span>
-      <kbd>Ctrl+A</kbd>         <span class="desc">Select all rows (multi mode).</span>
-      <kbd>Enter</kbd>          <span class="desc">Enter edit on the focused editable cell.</span>
+      <kbd>Alt+↓ / Alt+↑</kbd>  <span class="desc">Expand / collapse the focused row (detail or tree rows).</span>
+      <kbd>Enter / F2</kbd>     <span class="desc">Edit the focused editable cell; on a detail panel, move into it.</span>
       <kbd>Esc</kbd>            <span class="desc">Cancel an in-progress edit.</span>
     </div>
     <script type="module">

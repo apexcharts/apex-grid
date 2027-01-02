@@ -67,16 +67,16 @@
     </style>
   </head>
   <body>
-    <h2>Row Expansion — Real Estate Listings</h2>
+    <h2>Row Expansion: Real Estate Listings</h2>
     <p class="subtitle">
-      A chevron column reveals an arbitrary detail panel under each row. The detail template is free-form HTML — unlike tree data, it doesn't share the grid's column layout.
+      A chevron column, or <code>Alt+ArrowDown</code> / <code>Alt+ArrowUp</code> on the focused row, opens and closes an arbitrary detail panel under each row. The detail template is free-form HTML and, unlike tree data, doesn't share the grid's column layout.
     </p>
     <apex-grid id="grid"></apex-grid>
     <script type="module">
       import { html } from 'https://esm.sh/lit@3/html.js';
 
       // Photo gradients stand in for property images (no external deps).
-      // Styles must be inline — apex-grid renders expansion templates in the
+      // Styles must be inline: apex-grid renders expansion templates in the
       // shadow DOM where light-DOM class selectors don't apply.
       const PHOTO_STYLE = 'display:inline-block;width:80px;height:56px;border-radius:4px;box-shadow:0 1px 2px rgba(0,0,0,0.12)';
       const photos = (g1, g2, g3) => html`
@@ -178,24 +178,6 @@
           </div>
         `,
       };
-
-      // Apex Grid 2.0 flips the header chevron when ANY row is expanded.
-      // Override so it only shows expanded when ALL rows are expanded.
-      await customElements.whenDefined('apex-grid');
-      const syncHeaderChevron = () => {
-        const root = grid.shadowRoot;
-        if (!root) return;
-        const toggle  = root.querySelector('[part="expansion-header"] [part="expansion-toggle"]');
-        const chevron = root.querySelector('[part="expansion-header"] [part="expansion-chevron"]');
-        if (!toggle || !chevron) return;
-        const total = grid.data?.length ?? 0;
-        const allExpanded = total > 0 && grid.expandedRows().length === total;
-        chevron.style.transform = allExpanded ? 'rotate(90deg)' : 'rotate(0deg)';
-        toggle.setAttribute('aria-expanded', allExpanded ? 'true' : 'false');
-        toggle.setAttribute('aria-label', allExpanded ? 'Collapse all rows' : 'Expand all rows');
-      };
-      grid.addEventListener('rowExpanded', () => requestAnimationFrame(syncHeaderChevron));
-      requestAnimationFrame(syncHeaderChevron);
     </script>
   </body>
 </html>
