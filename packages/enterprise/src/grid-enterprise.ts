@@ -593,9 +593,9 @@ export interface ApexGridEnterprise<T extends object> {
  * `<apex-grid-enterprise>`, reusing the full grid template/DOM and layering in
  * enterprise-only feature modules through `createStateController()`.
  *
- * Licensing follows the non-hostile, offline model: without a valid key set via
- * {@link ApexGridEnterprise.setLicense} the grid keeps working but renders a
- * watermark and logs a console notice.
+ * Licensing follows the non-hostile, offline model: until a Premium (or higher)
+ * key is set via {@link ApexGridEnterprise.setLicense} the grid keeps working but
+ * renders a trial watermark. A Pro or Community key does not remove it.
  *
  * @element apex-grid-enterprise
  *

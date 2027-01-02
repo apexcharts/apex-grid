@@ -2,10 +2,18 @@
 
 ## [Unreleased]
 
-- `ApexGridChart` takes a `maxCategories` prop, with an apex-grid-enterprise
-  release that has it.
-- The `rowId` prop may return `null` or `undefined` for a row that has no id
-  yet, as the grid's own `rowId` now allows.
+- `ApexGridChart` takes a typed `maxCategories` prop (apex-grid-enterprise
+  0.12.0 and later, where charts draw at most 500 categories by default).
+  With 0.3.0 the property exists on the element but not on the component's
+  props, so it had to be set through a ref or the `max-categories` attribute.
+- README: how to set the page-wide license key next to this package's
+  `ApexGrid` component (import the class from `apex-grid` as
+  `ApexGridClass`), and how a controlled `selectedRows` / `expandedRows`
+  follows the `rowSelected` / `rowExpanded` events that apex-grid 5.4.0 fires
+  when replacing `data` drops rows.
+- The `rowId` prop may return `null` or `undefined` with apex-grid 5.4.0.
+  Prop types come from the installed `apex-grid`, so this needs no wrapper
+  change and 0.3.0 accepts it too.
 
 ## 0.3.0
 

@@ -247,6 +247,7 @@ With the element registered and the host sized, you should see:
 | Only ~3 rows visible regardless of data size | Step 4: no bounded height, **or** consumer CSS sets `display` on `<apex-grid>` (check console for the warning) |
 | Scrolling to the end stops short of the last rows (above about 227,000 rows) | Step 4: the grid is sized to its rows (`height: auto`) and scrolled by the page; give it a bounded height |
 | `<apex-grid>` blank tag in DOM | Step 2: element not registered |
+| A console warning on a production site that the grid has no license key | No key set: call `ApexGrid.setLicense(key)` once at app start (see [License](#license)). The grid works the same either way |
 | Columns shown as literal `[object Object]` | `columns=` used as an attribute; must be a **property** (`.columns=${...}` in Lit, `[columns]=` in Angular, `:columns.prop=` in Vue, `el.columns = ...` in vanilla JS) |
 
 > [!NOTE]
@@ -1047,6 +1048,8 @@ exportAs(formatId, options?): void   // toolbar dispatch; 'csv' (community), 'xl
 getState(options?): GridState
 setState(state, options?): SetStateResult   // partial + defensive; never throws unless { strict: true }
 getSchema(): GridSchema                      // machine-readable capability descriptor
+
+ApexGrid.setLicense(key): void               // static (5.4): the page-wide ApexCharts license key
 ```
 
 ### Events
@@ -1065,14 +1068,14 @@ All events bubble and are composed across shadow boundaries. Names ending in `-i
 | `cellValidationFailed` | no | `{ key, rowIndex, data, value, errors }` |
 | `rowEditStarted` / `rowEditEnded` | no / no | row context |
 | `historyChanged` | no | `{ canUndo, canRedo }` |
-| `rowSelecting` / `rowSelected` | yes / no | `{ added, removed }` |
+| `rowSelecting` / `rowSelected` | yes / no | `{ added, removed }` / `{ added, removed, selected }` |
 | `rowPinning` / `rowPinned` | yes / no | `{ row, position }` |
 | `rowMoving` / `rowMoved` | yes / no | `{ from, to, position, toIndex, data }` |
-| `rowExpanding` / `rowExpanded` | yes / no | `{ added, removed }` |
-| `treeRowExpanding` / `treeRowExpanded` | yes / no | row context |
+| `rowExpanding` / `rowExpanded` | yes / no | `{ added, removed }` / `{ added, removed, expanded }` |
+| `treeRowExpanding` / `treeRowExpanded` | yes / no | `{ added, removed }` / `{ added, removed, expanded }` |
 | `stateChanged` | no | `{ state }` (debounced; only while listened) |
 
-Programmatic `sort()` / `filter()` calls are silent; only UI-initiated changes emit `sorting` / `filtering`.
+Programmatic `sort()` / `filter()` calls are silent; only UI-initiated changes emit `sorting` / `filtering`. Selection and expansion calls (`selectRow()`, `selectedRows = ...`, `expandRow()`, `expandedRows = ...` and the rest) go through their cancellable `-ing` event like a click. Replacing `data` reports the selected and expanded rows that left through `rowSelected` / `rowExpanded` alone, with no `-ing` event first (see [Row selection](#row-selection) and [Row expansion](#row-expansion-master-detail)).
 
 ### Attributes
 
@@ -1130,4 +1133,6 @@ Any push whose head commit does not start with `release:` is a no-op for the wor
 
 See [LICENSE](LICENSE).
 
-The grid needs no license key. To set one (the same ApexCharts key every Apex product on the page reads), call `ApexGrid.setLicense(key)` once, before the first grid renders. Without a key, a grid on a production host logs one console line pointing at the Community key, free for individuals and small organizations: https://apexcharts.com/community-key/
+The grid needs no license key: it works the same with or without one. To set one (the same ApexCharts key every Apex product on the page reads, `ApexGridEnterprise.setLicense` included), call `ApexGrid.setLicense(key)` once, before the first grid renders.
+
+Without a key, a grid on a production host logs one console line pointing at the Community key, free for individuals and small organizations: https://apexcharts.com/community-key/. It logs about 2 seconds after the first grid connects, so a key set within that time, or `window.Apex.license`, keeps it quiet, and it never logs on localhost or other development hosts. From the next major version, keyless production pages show a small ApexCharts badge, which a Community key removes.

@@ -120,6 +120,37 @@ Column, event, and configuration types all come from `apex-grid` directly:
 import type { ColumnConfiguration, ApexRowSelectedEvent } from 'apex-grid';
 ```
 
+### Controlled selection and expansion
+
+Feed `selectedRows` / `expandedRows` back from the event detail:
+`onRowSelected={(e) => setSelected(e.detail.selected)}` and
+`onRowExpanded={(e) => setExpanded(e.detail.expanded)}`. Since apex-grid 5.4.0
+these events also fire, with no cancellable `-ing` event first, when replacing
+`data` drops selected or expanded rows that left it, so a controlled value
+stays in step with a refresh. Set `rowId` when a refresh hands back copies of
+the same records: the grid then keeps them selected and expanded, and fires
+nothing. See the core README's row selection and row expansion sections for the
+full rules.
+
+### License key
+
+apex-grid 5.4.0 and later read an optional page-wide ApexCharts license key.
+This package's `ApexGrid` is the React component, and the element class of the
+same name in `apex-grid` holds the static, so import the class under another
+name (not `ApexGridElement`, which this package exports as the ref type) and
+call it once at startup:
+
+```ts
+import { ApexGrid as ApexGridClass } from 'apex-grid';
+
+ApexGridClass.setLicense(key);
+```
+
+The grid works the same without a key; a production page without one logs one
+console notice. See the
+[apex-grid README](https://github.com/apexcharts/apex-grid/tree/main/packages/core#license).
+`ApexGridEnterprise.setLicense` (below) sets the same key.
+
 ## Using apex-grid-enterprise
 
 `react-apex-grid/enterprise` wraps `<apex-grid-enterprise>` and its six

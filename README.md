@@ -77,6 +77,18 @@ grid.data = [
 
 The grid needs a bounded height, since the virtualizer sizes its viewport from the host. See the [`apex-grid` README](packages/core/README.md) for the full configuration API, theming, events, and troubleshooting.
 
+### License key
+
+Since 5.4.0, `ApexGrid.setLicense(key)` sets the page-wide ApexCharts license key, the same key `ApexGridEnterprise.setLicense` and every other Apex product reads. Call it once at app start, before the first grid renders:
+
+```js
+import { ApexGrid } from 'apex-grid';
+
+ApexGrid.setLicense('YOUR-LICENSE-KEY');
+```
+
+The grid works the same with or without a key. A production page without one logs one console notice about 2 seconds after the first grid connects (never on localhost or other development hosts). From the next major version, keyless production pages show a small ApexCharts badge, and a [Community key](https://apexcharts.com/community-key/) removes it.
+
 ## Framework integration
 
 Official:
@@ -122,7 +134,7 @@ import 'apex-grid-enterprise/define'; // registers every enterprise feature and 
 ApexGridEnterprise.setLicense('APEX-xxxxxxxx'); // set once; applies to every instance
 ```
 
-Without a valid key the enterprise grid keeps working (**trial mode**, for evaluation) but renders a watermark and logs a console notice. Licensing is offline: no network calls and no hard blocking. Keys are shared across the whole Apex family, so one customer key works for every Apex product. Get a license at [apexcharts.com/pricing](https://apexcharts.com/pricing).
+Without a Premium (or higher) key the enterprise grid keeps working (**trial mode**, for evaluation) but renders a watermark; a Pro or Community key does not remove it. Licensing is offline: no network calls and no hard blocking. Keys are shared across the whole Apex family, so one customer key works for every Apex product. Get a license at [apexcharts.com/pricing](https://apexcharts.com/pricing).
 
 See the [`apex-grid-enterprise` README](packages/enterprise/README.md) for every feature in depth.
 

@@ -7,9 +7,10 @@ Commercial enterprise features, included in the Premium plan and above, for [`ap
 `apex-grid` already does. Use it as a drop-in replacement for `<apex-grid>`: the
 configuration API, theming, and events are identical, plus the additions below.
 
-> Requires a valid license key for production use. Without one, the grid keeps
-> working but renders a watermark and logs a console notice. Set a key with
-> `ApexGridEnterprise.setLicense(...)`; see [Licensing](#licensing) below.
+> Requires a Premium (or higher) license key for production use. Without one,
+> the grid keeps working but renders a trial watermark; a Pro or Community key
+> does not remove it. Set a key with `ApexGridEnterprise.setLicense(...)`; see
+> [Licensing](#licensing) below.
 
 ## Enterprise features
 
@@ -33,8 +34,12 @@ configuration API, theming, and events are identical, plus the additions below.
 npm install apex-grid-enterprise apex-grid lit
 ```
 
-`apex-grid` and `lit` are peer dependencies shared with the community package:
-install a single copy of each.
+`apex-grid` is a dependency (0.12 requires `apex-grid` 5.4.0 or later, `^5.4.0`)
+and `lit` a peer dependency, both shared with the community package: install a
+single copy of each. Upgrade `apex-grid` and `apex-grid-enterprise` together. An
+older enterprise release accepts apex-grid 5.4.0 but reads a pinned row's
+position as a body row's, so Shift+Arrow on a pinned cell would start a range on
+body rows.
 
 Without a bundler (script tags, an import map, or a CDN that serves each entry
 point as its own file), load only the enterprise entry: `apex-grid-enterprise/define`
@@ -595,7 +600,9 @@ closes only that panel or menu, and closing the dialog closes them.
 
 Where the browser supports the Popover API, the context menu, a chart's Format, Data and
 Export popovers, and the chart and Ask AI panels of a grid inside a dialog or popover join
-the top layer, each held in an empty `[data-apex-overlay]` element. The overlay itself is
+the top layer, each held in an empty `[data-apex-overlay]` element. The Format, Data and
+Export popovers sit inside such an element within the panel in every browser, so a child
+combinator stops reaching them even where the Popover API is missing. The overlay itself is
 not a popover, so page rules for `[popover]` or `:popover-open` neither move nor restyle
 it, and a `[popover]::backdrop` rule does not dim the page behind it. The theme tokens
 reach them as on any element. Use a descendant selector to reach them
@@ -1323,15 +1330,25 @@ formulas and cross-sheet references.
 
 ## Licensing
 
-Licensing is offline and non-hostile: without a valid key the grid keeps working
-but renders a watermark and logs a console notice, with no network calls and no
-hard blocking. Set the key once (globally) before or after the grid renders:
+Licensing is offline and non-hostile: without a Premium (or higher) key the grid
+keeps working but renders a trial watermark, with no network calls and no hard
+blocking. Premium, Embedded and OEM keys remove it. A valid Pro key or a free
+Community key does not, because the enterprise grid is sold from Premium up;
+such a key logs one console warning per page saying its plan does not include
+the enterprise grid.
+Set the key once (globally) before or after the grid renders:
 
 ```ts
 import { ApexGridEnterprise } from 'apex-grid-enterprise';
 
 ApexGridEnterprise.setLicense('APEX-…'); // removes the watermark on all instances
 ```
+
+`ApexGridEnterprise.setLicense` and `ApexGrid.setLicense` set the same page-wide
+ApexCharts key, the one every Apex product reads, so one call covers the
+community and enterprise grids. An enterprise grid never logs the community
+grid's keyless console notice (its watermark already says it needs a Premium
+key), and neither does a community grid nested in one of its detail panels.
 
 `LicenseManager` (re-exported from `apex-commons`) is also available for advanced
 use, but `setLicense` is the supported entry point.
