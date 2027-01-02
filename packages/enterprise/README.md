@@ -413,9 +413,11 @@ grid scrolls at its edges), and the pressed cell takes focus, so a hardware
 keyboard's arrows and Ctrl/Cmd+C act on the range right away; a hold that lifts
 without moving opens the context menu where the platform fires a long-press one
 (Android, not iOS). A press on a link, a control, editable content or an open
-editor in a cell only taps, so it keeps the
-browser's own long-press menu, and a second finger leaves the gesture to the
-browser (a pinch zooms). A pen selects like a mouse unless the device has a
+editor in a cell only taps and never starts a range. Its long press keeps the
+browser's own menu in a text field, editable content or an open text editor;
+on a link or another control, Android opens the grid's context menu instead
+(the browser's own menu when the context menu is off). A second finger leaves
+the gesture to the browser (a pinch zooms). A pen selects like a mouse unless the device has a
 touch screen.
 
 Ctrl/Cmd+C copies the selection as tab-separated text (cells holding a tab, a

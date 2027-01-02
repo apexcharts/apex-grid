@@ -102,11 +102,13 @@ element.
   gesture is a pan, and the grid applied it at once, so a chart bound to the
   selection re-charted one cell and an open editor was left behind. A tap
   now selects the cell with one `apex-range-changed`; a pan changes neither
-  the selection nor the active cell and fires no event. A long press in an
-  open cell editor, or on a link or control in a cell, keeps the browser's
-  own long-press menu, and a two-finger pinch zooms the page. A pen on a
-  desktop graphics tablet drag-selects and drags the fill handle like a
-  mouse. Mouse presses are unchanged.
+  the selection nor the active cell and fires no event. A press on a link,
+  a control or an open cell editor starts no range. Its long press keeps the
+  browser's own menu in a text field or an open text editor; on a link or
+  another control, Android opens the grid's context menu (the browser's own
+  menu when the context menu is off). A two-finger pinch zooms the page. A
+  pen on a desktop graphics tablet drag-selects and drags the fill handle
+  like a mouse. Mouse presses are unchanged.
 - A grid inside a modal `<dialog>` (opened with `showModal()`) or an open
   popover could not use its context menu, header column menu, chart and Ask
   AI dialogs, Create chart button or charted-range outline. They were added
