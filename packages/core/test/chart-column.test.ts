@@ -1,4 +1,4 @@
-import { expect, fixture, fixtureCleanup, html } from '@open-wc/testing';
+import { expect, fixture, fixtureCleanup, html, nextFrame } from '@open-wc/testing';
 import ApexCharts, { type ApexOptions } from 'apexcharts';
 import type ApexGridCellChart from '../src/components/chart-cell.js';
 import { setApexCharts } from '../src/components/chart-cell.js';
@@ -62,6 +62,11 @@ async function mount(
     html`<apex-grid .rowRecycling=${recycling} .data=${data} .columns=${columns}></apex-grid>`,
     { parentNode: host }
   );
+  await settle(grid);
+  // The first body rows can wait on a resize observation that lands after
+  // settle() on a loaded CI runner, and every test here reads them.
+  for (let i = 0; i < 60 && data.length > 0 && grid.rows.length === 0; i++) await nextFrame();
+  await Promise.all(grid.rows.map((row) => row.updateComplete));
   await settle(grid);
   return grid;
 }
@@ -132,10 +137,12 @@ describe("type: 'chart'", function () {
       expect(warnings.filter((w) => w.includes("type: 'chart'"))).to.have.length(1);
     } finally {
       console.warn = original;
+      // Registered even when a check above fails: every later test needs it,
+      // so a miss here must not fail the whole file.
+      // No cast: the real constructor's type must be accepted as it is.
+      setApexCharts(CountingApexCharts);
     }
 
-    // No cast: the real constructor's type must be accepted as it is.
-    setApexCharts(CountingApexCharts);
     await wait(50);
     for (const { id, cell } of pairs(grid)) {
       expect(cell.chart, `row ${id} built after setApexCharts`).to.exist;
