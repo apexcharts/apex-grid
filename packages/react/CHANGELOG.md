@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## 0.4.0
 
 - `ApexGridChart` takes a typed `maxCategories` prop (apex-grid-enterprise
   0.12.0 and later, where charts draw at most 500 categories by default).
